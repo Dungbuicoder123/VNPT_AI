@@ -1,0 +1,16 @@
+# Secrets & API keys (NEVER commit)
+.env
+.env.*
+api-keys.json
+kit/.env.team
+
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Harbor / track2 run outputs & submission zips
+kit/jobs/
+batch_*.zip
+*.tmp
