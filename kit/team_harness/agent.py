@@ -13,8 +13,9 @@ from typing import Any
 from . import __version__
 from .config import HarnessConfig, ModelRegistry
 from .context_manager import compact_messages
-from .interfaces import DefaultShellTool, PromptProvider, ToolRegistry
+from .interfaces import PromptProvider, ToolRegistry
 from .llm_client import ContextOverflowError, VNPTLLMClient
+from .tools import WebRequestTool, default_tools, extract_image_envelope, has_web_write_intent
 from .trajectory import TrajectoryRecorder
 
 try:
@@ -55,8 +56,9 @@ class TeamAgent(BaseAgent):
     ) -> None:
         super().__init__(*args, **kwargs)
         self.harness_config = harness_config or HarnessConfig()
+        self._uses_default_tools = tool_registry is None
         self.tool_registry = tool_registry or ToolRegistry(
-            [DefaultShellTool(max_output_chars=self.harness_config.max_tool_output_chars)]
+            default_tools(max_output_chars=self.harness_config.max_tool_output_chars)
         )
         self.prompt_provider = prompt_provider or PromptProvider()
         self._llm_client_override = llm_client_override
@@ -75,6 +77,12 @@ class TeamAgent(BaseAgent):
         """Execute the task autonomously and persist trajectory.json after every step."""
         start_time = time.monotonic()
         cfg = self.harness_config
+
+        if self._uses_default_tools:
+            read_only_web = not has_web_write_intent(instruction)
+            for tool in self.tool_registry._tools.values():
+                if isinstance(tool, WebRequestTool):
+                    tool.read_only = read_only_web
 
         api_key = getattr(self.model_connection, "api_key", "") or ""
         base_url = getattr(self.model_connection, "resolved_base_url", "") or ""
@@ -222,13 +230,17 @@ class TeamAgent(BaseAgent):
                 return
 
             tool_results_log: list[dict[str, Any]] = []
+            pending_image_urls: list[str] = []
             for call in tool_calls:
                 call_id = call.get("id") or f"call_{step_counter}"
                 fn = call.get("function") or {}
                 fn_name = fn.get("name", "")
                 raw_args = fn.get("arguments", "{}")
 
-                output = await self.tool_registry.dispatch(environment, fn_name, raw_args)
+                raw_output = await self.tool_registry.dispatch(environment, fn_name, raw_args)
+                output, image_urls = extract_image_envelope(raw_output)
+                if image_urls:
+                    pending_image_urls.extend(image_urls)
                 messages.append(
                     {
                         "role": "tool",
@@ -244,6 +256,14 @@ class TeamAgent(BaseAgent):
                         "output": output,
                     }
                 )
+
+            if pending_image_urls:
+                image_parts: list[dict[str, Any]] = [
+                    {"type": "text", "text": "Hình ảnh được trích xuất từ công cụ ở bước vừa rồi:"}
+                ]
+                for img_url in pending_image_urls:
+                    image_parts.append({"type": "image_url", "image_url": {"url": img_url}})
+                messages.append({"role": "user", "content": image_parts})
 
             recorder.record_step(
                 step=step_counter,

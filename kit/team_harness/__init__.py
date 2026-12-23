@@ -1,6 +1,6 @@
-"""VNPT AI Hackathon 2026 - Track 2 Team Harness Package (Role 1 Core)."""
+"""VNPT AI Hackathon 2026 - Track 2 Team Harness Package."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .agent import TeamAgent
 

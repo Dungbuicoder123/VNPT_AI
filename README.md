@@ -36,8 +36,8 @@ VNPTAI_MODELS=vnptai-hackathon-2026/v-swift,vnptai-hackathon-2026/v-flash,vnptai
 
 | Hạng mục | Trạng thái | Ghi chú |
 |---|---|---|
-| **Vai trò 1 – Harness & LLM Core** | **Hoàn thành v0.1.0** | Đã dựng xong `kit/team_harness/`, pass 5/5 unit test offline |
-| **Vai trò 2 – Tools & Environment** | Chưa bắt đầu | Đã có sẵn `DefaultShellTool` + `ToolRegistry` để cắm thêm tool |
+| **Vai trò 1 – Harness & LLM Core** | **Hoàn thành v0.1.0** | Đã dựng xong `kit/team_harness/`, pass unit test offline |
+| **Vai trò 2 – Tools & Environment** | **Hoàn thành v0.2.0** | Đã xong `kit/team_harness/tools/` (web + chặn ghi, PDF/ảnh `image_url`, Excel, TCVN3/VNI/VIQR), pass 11/11 unit test offline |
 | **Vai trò 3 – Prompt & Domain Logic** | Chưa bắt đầu | Đã có sẵn `PromptProvider` để nâng cấp prompt tổng quát |
 | **Vai trò 4 – QA, Batch & Submit** | Chưa bắt đầu | Chờ chạy `track2 doctor` & test 6 task mẫu trên Linux/WSL |
 
@@ -64,7 +64,15 @@ vnpt_ai/
         ├── context_manager.py         # Ước lượng token & rút gọn ngữ cảnh an toàn
         ├── trajectory.py              # Ghi trajectory.json atomic + tự động xóa API key
         ├── interfaces.py              # Điểm cắm cho Vai trò 2 (BaseTool) & Vai trò 3 (PromptProvider)
-        └── tests/test_harness.py      # Bộ unit test offline (không cần Harbor/API thật)
+        ├── tools/                     # Bộ công cụ container (Vai trò 2 đã dựng)
+        │   ├── __init__.py            # Export default_tools() nạp tự động trong TeamAgent
+        │   ├── common.py              # Chạy Python trong container (zlib+b64) & gói image_url
+        │   ├── web.py                 # WebRequestTool + cookie /app/.session + chặn ghi read-only
+        │   ├── media.py               # ReadPDFTool & InspectImageTool (nén ảnh chuẩn image_url)
+        │   └── data.py                # InspectExcelTool & VietnameseEncodingTool (TCVN3/VNI/VIQR)
+        └── tests/                     # Bộ unit test offline (không cần Harbor/API thật)
+            ├── test_harness.py        # Test lõi Harness (Vai trò 1)
+            └── test_tools.py          # Test bộ công cụ & multimodal (Vai trò 2)
 ```
 
 ---
@@ -79,13 +87,13 @@ vnpt_ai/
   - `TrajectoryRecorder` ghi `agent/trajectory.json` theo kiểu atomic sau **mỗi bước** (kèm `response_id`) và **tự động ẩn (redact) `VNPTAI_API_KEY`**.
 - Việc duy trì: Hỗ trợ tối ưu model routing (`v-pro` / `v-swift` / `v-flash`) theo báo cáo lỗi từ Vai trò 4.
 
-### Vai trò 2 – Tools & Environment Engineer *(Cần làm ngay)*
-- **Làm ở đâu:** Tạo thư mục `kit/team_harness/tools/` chứa các class kế thừa `BaseTool` (xem `kit/team_harness/interfaces.py`), sau đó đăng ký vào `ToolRegistry` mặc định trong `TeamAgent.__init__` (file `kit/team_harness/agent.py`) để lệnh `track2` tự động nạp.
-- **Các tool nên bổ sung:**
-  1. Helper HTTP/HTML cho web nội bộ (`http://shop.local:8080`, `http://mail.local:8080`) dùng cookie `/app/.session`.
-  2. Helper đọc PDF & mã hóa ảnh base64 chuẩn `image_url` (cho `d4`, `d5`, giảm kích thước ảnh trước khi gửi để tiết kiệm token).
-  3. Helper xử lý Excel (`d2`) và chuyển đổi bảng mã tiếng Việt cũ (`d3`).
-  4. Cơ chế chặn thao tác ghi/xóa trên web khi đề bài chỉ yêu cầu tra cứu.
+### Vai trò 2 – Tools & Environment Engineer *(Đã hoàn thành v0.2.0)*
+- **Đã hoàn tất trong `kit/team_harness/tools/` và tự động nạp qua `default_tools()` trong `TeamAgent.__init__`:**
+  1. `WebRequestTool` (`web_request` trong `tools/web.py`): gọi HTTP tới web nội bộ (`http://shop.local:8080`, `http://mail.local:8080`), tự động nạp cookie `/app/.session`, trích xuất HTML gọn nhẹ (text, links, forms).
+  2. **Cơ chế chặn thao tác ghi/xóa web** (`has_web_write_intent` + `read_only` + `allow_write=True`): tự động chặn `POST`/`PUT`/`PATCH`/`DELETE` khi đề bài chỉ yêu cầu tra cứu.
+  3. `ReadPDFTool` (`read_pdf`) & `InspectImageTool` (`inspect_image` trong `tools/media.py`): trích xuất văn bản PDF (tự render trang nếu PDF scan), nén & resize ảnh (mặc định cạnh dài ≤ 1280px, JPEG q=80) và đưa qua `TeamAgent` dưới dạng `role: "user"` `image_url` mà **không làm phình `trajectory.json`**.
+  4. `InspectExcelTool` (`inspect_excel`) & `VietnameseEncodingTool` (`convert_vietnamese_encoding` trong `tools/data.py`): xem trước cấu trúc sheet/dòng/cột `.xlsx`/`.xls`/`.csv` và chuyển đổi bảng mã tiếng Việt cũ (`TCVN3/ABC`, `VNI-Windows`, `VIQR`, `Windows-1258`) sang `UTF-8`.
+- **Việc duy trì:** Tinh chỉnh thêm parser hoặc hỗ trợ định dạng mới nếu Vai trò 4 phát hiện case đặc biệt khi chạy `track2` thật.
 
 ### Vai trò 3 – Prompt & Domain Logic Engineer *(Cần làm ngay)*
 - **Làm ở đâu:** Tạo file `kit/team_harness/prompts.py` kế thừa `PromptProvider` (trong `kit/team_harness/interfaces.py`) để ghi đè `planner_system_prompt()` và `executor_system_prompt()`, rồi gán làm mặc định trong `TeamAgent.__init__` (`kit/team_harness/agent.py`).
@@ -152,6 +160,15 @@ python -m unittest discover -s kit/team_harness/tests -v
 ---
 
 ## 6. Nhật ký tiến độ (Changelog – Cập nhật sau mỗi commit)
+
+### `[2026-12-23] v0.2.0 – Bộ công cụ chuyên biệt cho Container (Vai trò 2)`
+- **Đã làm:**
+  - Tạo gói `kit/team_harness/tools/` gồm `common.py`, `web.py`, `media.py`, `data.py`, `__init__.py` với 5 công cụ mới (`web_request`, `read_pdf`, `inspect_image`, `inspect_excel`, `convert_vietnamese_encoding`) cùng `run_shell`.
+  - Tích hợp `default_tools()`, cơ chế tự động chặn ghi web khi đề bài chỉ tra cứu (`has_web_write_intent`), và cơ chế gỡ gói `image_url` vào `TeamAgent` (`kit/team_harness/agent.py`) giúp model nhìn ảnh trực tiếp mà `trajectory.json` vẫn gọn nhẹ.
+  - Bổ sung `kit/team_harness/tests/test_tools.py` (nâng tổng số unit test offline lên 11/11 đạt).
+- **Chưa làm / Bước tiếp theo:**
+  - Vai trò 3 nâng cấp `PromptProvider` trong `kit/team_harness/prompts.py` để tận dụng tối đa các tool mới.
+  - Vai trò 4 chạy `track2 doctor` và test 6 task mẫu `d1`–`d6` trên Linux/WSL.
 
 ### `[2026-12-23] v0.1.0 – Khởi tạo lõi Harness (Vai trò 1)`
 - **Đã làm:**

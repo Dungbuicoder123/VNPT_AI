@@ -1,0 +1,279 @@
+"""Offline unit tests for Role 2 tools and TeamAgent multimodal integration."""
+from __future__ import annotations
+
+import base64
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+KIT_DIR = Path(__file__).resolve().parents[2]
+if str(KIT_DIR) not in sys.path:
+    sys.path.insert(0, str(KIT_DIR))
+
+from team_harness.agent import TeamAgent
+from team_harness.interfaces import ToolRegistry
+from team_harness.tools import (
+    InspectExcelTool,
+    InspectImageTool,
+    ReadPDFTool,
+    VietnameseEncodingTool,
+    WebRequestTool,
+    extract_image_envelope,
+    has_web_write_intent,
+)
+from team_harness.tools.common import make_image_envelope
+
+
+class _ExecResult:
+    def __init__(self, stdout: str = "", stderr: str = "", return_code: int = 0) -> None:
+        self.stdout = stdout
+        self.stderr = stderr
+        self.return_code = return_code
+
+
+class _LocalPythonEnvironment:
+    """Runs `python3 -c ...` tool scripts locally using `sys.executable` for offline testing."""
+
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+
+    async def exec(self, command: str, timeout_sec: int = 60) -> _ExecResult:
+        self.commands.append(command)
+        actual_cmd = command
+        if actual_cmd.startswith("python3 "):
+            actual_cmd = f'"{sys.executable}" ' + actual_cmd[len("python3 "):]
+        proc = subprocess.run(actual_cmd, shell=True, capture_output=True, text=True, timeout=timeout_sec)
+        return _ExecResult(stdout=proc.stdout, stderr=proc.stderr, return_code=proc.returncode)
+
+
+class _ScriptedEnvironment:
+    def __init__(self, stdout: str = "", return_code: int = 0) -> None:
+        self.stdout = stdout
+        self.return_code = return_code
+        self.commands: list[str] = []
+
+    async def exec(self, command: str, timeout_sec: int = 60) -> _ExecResult:
+        self.commands.append(command)
+        return _ExecResult(stdout=self.stdout, return_code=self.return_code)
+
+
+class _FakeOpenAIClient:
+    def __init__(self, responses: list[object]) -> None:
+        self.responses = list(responses)
+        self.calls: list[dict] = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    async def _create(self, **kwargs):
+        self.calls.append(copy.deepcopy(kwargs))
+        return self.responses.pop(0)
+
+
+def _make_response(resp_id: str, model: str, content: str | None = None, tool_calls: list[dict] | None = None, finish_reason: str = "stop"):
+    msg = SimpleNamespace(
+        role="assistant",
+        content=content,
+        tool_calls=tool_calls,
+        model_dump=lambda exclude_none=True: {
+            k: v
+            for k, v in {"role": "assistant", "content": content, "tool_calls": tool_calls}.items()
+            if (not exclude_none or v is not None)
+        },
+    )
+    choice = SimpleNamespace(message=msg, finish_reason=finish_reason)
+    usage = SimpleNamespace(prompt_tokens=50, completion_tokens=10, total_tokens=60)
+    return SimpleNamespace(id=resp_id, model=model, choices=[choice], usage=usage)
+
+
+class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._old_models = os.environ.get("VNPTAI_MODELS")
+        os.environ["VNPTAI_MODELS"] = (
+            "vnptai-hackathon-2026/v-swift,"
+            "vnptai-hackathon-2026/v-flash,"
+            "vnptai-hackathon-2026/v-pro"
+        )
+
+    def tearDown(self) -> None:
+        if self._old_models is None:
+            os.environ.pop("VNPTAI_MODELS", None)
+        else:
+            os.environ["VNPTAI_MODELS"] = self._old_models
+
+    def test_default_tools_registered_on_team_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = TeamAgent(logs_dir=Path(tmp))
+            names = {s["function"]["name"] for s in agent.tool_registry.schemas()}
+            self.assertEqual(
+                names,
+                {
+                    "run_shell",
+                    "web_request",
+                    "read_pdf",
+                    "inspect_image",
+                    "inspect_excel",
+                    "convert_vietnamese_encoding",
+                },
+            )
+
+    def test_web_write_intent_detection(self) -> None:
+        self.assertFalse(has_web_write_intent("Tra cứu tổng doanh số tháng 10 trên shop.local"))
+        self.assertTrue(has_web_write_intent("Hãy hủy đơn hàng #1234 trên http://shop.local:8080"))
+        self.assertTrue(has_web_write_intent("Xếp lịch phỏng vấn và gửi email xác nhận"))
+
+    async def test_web_request_read_only_and_allow_write_guardrails(self) -> None:
+        env = _ScriptedEnvironment(stdout="HTTP 200 http://shop.local:8080\nTEXT:\nOK")
+        ro_tool = WebRequestTool(read_only=True)
+        reg = ToolRegistry([ro_tool])
+
+        # POST blocked in read-only mode
+        blocked = await reg.dispatch(
+            env,
+            "web_request",
+            json.dumps({"url": "http://shop.local:8080/cancel", "method": "POST", "allow_write": True}),
+        )
+        self.assertIn("ERROR", blocked)
+        self.assertEqual(env.commands, [])
+
+        # POST without allow_write blocked even when read_only=False
+        rw_tool = WebRequestTool(read_only=False)
+        rw_reg = ToolRegistry([rw_tool])
+        missing_confirm = await rw_reg.dispatch(
+            env,
+            "web_request",
+            json.dumps({"url": "http://shop.local:8080/cancel", "method": "POST"}),
+        )
+        self.assertIn("allow_write", missing_confirm)
+        self.assertEqual(env.commands, [])
+
+        # /tests cookie_file blocked
+        forbidden = await rw_reg.dispatch(
+            env,
+            "web_request",
+            json.dumps({"url": "http://shop.local:8080", "cookie_file": "/tests/secret"}),
+        )
+        self.assertIn("ERROR", forbidden)
+        self.assertEqual(env.commands, [])
+
+        # GET succeeds
+        ok = await reg.dispatch(env, "web_request", json.dumps({"url": "http://shop.local:8080"}))
+        self.assertIn("HTTP 200", ok)
+        self.assertEqual(len(env.commands), 1)
+
+    async def test_vietnamese_encoding_converter_tcvn3_vni_viqr(self) -> None:
+        env = _LocalPythonEnvironment()
+        reg = ToolRegistry([VietnameseEncodingTool()])
+
+        # 1. VIQR -> UTF-8
+        out_viqr = await reg.dispatch(
+            env,
+            "convert_vietnamese_encoding",
+            json.dumps({"text": "Co^.ng ho`a xa~ ho^.i chu? nghi~a Vie^.t Nam dd", "source_encoding": "viqr"}),
+        )
+        self.assertIn("Việt Nam đ", out_viqr)
+
+        # 2. TCVN3 bytes in a temp file -> UTF-8
+        # "Hà Nội" in TCVN3: H (0x48), à (0xB5), ' ', N (0x4E), ộ (0xE9), i (0x69)
+        tcvn3_bytes = bytes([0x48, 0xB5, 0x20, 0x4E, 0xE9, 0x69])
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = Path(tmp) / "legacy_tcvn3.txt"
+            out_path = Path(tmp) / "utf8_out.txt"
+            src_path.write_bytes(tcvn3_bytes)
+            out_tcvn = await reg.dispatch(
+                env,
+                "convert_vietnamese_encoding",
+                json.dumps({"path": str(src_path), "output_path": str(out_path), "source_encoding": "tcvn3"}),
+            )
+            self.assertIn("Hà Nội", out_tcvn)
+            self.assertEqual(out_path.read_text(encoding="utf-8"), "Hà Nội")
+
+            # 3. VNI-Windows bytes -> UTF-8 ("Đà Nẵng": Ñ aù ' ' N aê n g? -> Ñaù Naêng => Đà Năng)
+            vni_bytes = "Ñaù Naêng".encode("cp1252")
+            vni_path = Path(tmp) / "legacy_vni.txt"
+            vni_path.write_bytes(vni_bytes)
+            out_vni = await reg.dispatch(
+                env,
+                "convert_vietnamese_encoding",
+                json.dumps({"path": str(vni_path), "source_encoding": "vni"}),
+            )
+            self.assertIn("Đà Năng", out_vni)
+
+    async def test_inspect_excel_csv_and_forbidden_paths(self) -> None:
+        env = _LocalPythonEnvironment()
+        reg = ToolRegistry([InspectExcelTool()])
+
+        forbidden = await reg.dispatch(env, "inspect_excel", json.dumps({"path": "/tests/data.xlsx"}))
+        self.assertIn("ERROR", forbidden)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = Path(tmp) / "sales.csv"
+            csv_path.write_text("ma,ten,doanh_so\nSP01,Bút bi,150000\n", encoding="utf-8")
+            out = await reg.dispatch(env, "inspect_excel", json.dumps({"path": str(csv_path)}))
+            self.assertIn("SP01 | Bút bi | 150000", out)
+
+    async def test_image_envelope_unwrapped_in_agent_without_bloating_trajectory(self) -> None:
+        fake_b64 = base64.b64encode(b"fake-jpeg-bytes").decode("ascii")
+        data_url = f"data:image/jpeg;base64,{fake_b64}"
+        envelope = make_image_envelope("Đã nạp ảnh hóa đơn.", [data_url])
+        summary, urls = extract_image_envelope(envelope)
+        self.assertEqual(summary, "Đã nạp ảnh hóa đơn.")
+        self.assertEqual(urls, [data_url])
+
+        fake_env = _ScriptedEnvironment(
+            stdout=json.dumps(
+                {
+                    "path": "/app/files/invoice.png",
+                    "orig_size": [2000, 1500],
+                    "sent_size": [1280, 960],
+                    "bytes": 12345,
+                    "data_url": data_url,
+                }
+            )
+        )
+        fake_client = _FakeOpenAIClient(
+            [
+                _make_response("plan-1", "vnptai-hackathon-2026/v-pro", content="1. Xem ảnh"),
+                _make_response(
+                    "exec-1",
+                    "vnptai-hackathon-2026/v-swift",
+                    content=None,
+                    tool_calls=[
+                        {
+                            "id": "tc_img",
+                            "type": "function",
+                            "function": {
+                                "name": "inspect_image",
+                                "arguments": json.dumps({"path": "/app/files/invoice.png"}),
+                            },
+                        }
+                    ],
+                    finish_reason="tool_calls",
+                ),
+                _make_response("exec-2", "vnptai-hackathon-2026/v-swift", content="Tổng tiền là 100000."),
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = SimpleNamespace(
+                resolved_base_url="https://api.genai.vnpt.vn/llm/v1",
+                api_key="test-key-123456",
+                model_id="vnptai-hackathon-2026/v-swift",
+            )
+            agent = TeamAgent(logs_dir=Path(tmp), model_connection=conn, llm_client_override=fake_client)
+            await agent.run("Đọc tổng tiền hóa đơn trong ảnh", fake_env, context=None)
+
+            # Second executor LLM call must receive the multimodal user message with image_url.
+            second_exec_msgs = fake_client.calls[2]["messages"]
+            self.assertEqual(second_exec_msgs[-1]["role"], "user")
+            self.assertEqual(second_exec_msgs[-1]["content"][1]["type"], "image_url")
+            self.assertEqual(second_exec_msgs[-1]["content"][1]["image_url"]["url"], data_url)
+
+            # Trajectory must keep clean summary without raw base64 data.
+            traj_raw = (Path(tmp) / "trajectory.json").read_text(encoding="utf-8")
+            self.assertNotIn(fake_b64, traj_raw)
+            self.assertIn("Đã nạp ảnh /app/files/invoice.png", traj_raw)
