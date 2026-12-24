@@ -1,0 +1,302 @@
+{
+  "d1.tra-cuu-doanh-so": {
+    "marker": "quy_uoc_bao_cao",
+    "check": "Chỉ tra cứu. Kiểm tra phân trang, ngày giao/đặt, trạng thái, kênh, hoàn tiền và ngày khóa sổ theo phụ lục. Loại quà và khách nội bộ nếu quy ước yêu cầu. Phân biệt số đơn duy nhất với tổng lượng. Kiểm tra tiêu chí hòa, dấu > và trường hợp thiếu dữ liệu khác tổng bằng 0.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d2.tra-nhieu-ma": {
+    "marker": "lookup table",
+    "check": "Tách mã theo dấu chấm phẩy, bỏ phần rỗng và mã lạ. Khử trùng theo nhóm, sắp theo số nhóm, ghép bằng dấu phẩy và khoảng trắng. Không khớp thì để ô trống.",
+    "files": [
+      "data.xlsx"
+    ]
+  },
+  "d3.chuyen-du-lieu-cu": {
+    "marker": "dong_loai",
+    "check": "Đọc byte từng nguồn theo bảng mã PDF, chuẩn hóa Unicode sau giải mã. Đếm dòng từ tiêu đề 1, kiểm tra trùng khóa, áp phiếu đã duyệt đúng ngày chốt. Không kê phiếu vào dòng bị loại. Đối soát số dòng nguồn trước hiệu chỉnh.",
+    "files": [
+      "answer.json",
+      "data_import.csv"
+    ]
+  },
+  "d4.tong-tien-hoa-don": {
+    "marker": "tong_so_luong",
+    "check": "Đọc tổng phải trả và ngày bán. Cộng cột SL từng dòng hàng bằng Python, loại dòng tổng. Phân biệt số dòng với số lượng.",
+    "files": [
+      "ket_qua.csv"
+    ]
+  },
+  "d5.xep-lich-phong-van": {
+    "marker": "da_xep",
+    "check": "Xác thực thư, kết hợp tất cả sheet với ngày nghỉ và ca bận. Sinh tổ hợp hợp lệ rồi tối ưu toàn lịch theo thứ tự quy chế, xét giãn ca và mật độ. Mỗi ứng viên nhận một trả lời vào thư mới nhất, ca trống dùng DE_NGHI_DOI_LICH. So danh sách đã xếp với lịch.",
+    "files": [
+      "answer.json",
+      "lich_phong_van.json"
+    ]
+  },
+  "d6.huy-doi-don": {
+    "marker": "chinh_sach_huy_doi",
+    "check": "Tách từng phần yêu cầu, kiểm tra trạng thái đơn và hạn. Chỉ thực hiện phần được phép. Từ chối thì giữ nguyên đơn. PARTIAL cần lý do phần còn lại, DONE dùng null.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d1.cap-nhat-gia-hang-loat": {
+    "marker": "da_doi_gia_ban",
+    "check": "Đối chiếu mã nhà cung cấp với mã cửa hàng. Xét riêng giá nhập và giá bán, kiểm tra làm tròn. Hai nhóm đổi và giữ giá bán phải bao phủ đúng mã trong phạm vi.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d1.dieu-chinh-ton-kho": {
+    "marker": "\"dieu_chinh\"",
+    "check": "Đối chiếu kho, ngày kiểm kê với ngày xử lý và biến động giữa hai mốc. Giữ dấu chênh lệch, ghi số biên bản, kiểm tra phiếu đã tồn tại. Chỉ thêm danh sách loại và tổng có dấu khi đề yêu cầu.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d1.duyet-phieu-chi-gui": {
+    "marker": "tong_tien_duyet",
+    "check": "Lọc phòng và trạng thái trên GUI, kiểm tra chữ ký và dấu trên từng ảnh. Cộng tiền phiếu đã duyệt, đối chiếu danh sách từ chối trước khi rời trang.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d1.nhap-kho-theo-giao-hang": {
+    "marker": "phieu_giao",
+    "check": "Ghép phiếu giao với đơn mua. Tách từ chối cả phiếu khỏi lệch từng dòng. Giữ mã trên phiếu cho báo cáo, kiểm tra lượng nhập thực và trường tổng nếu có.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d2.bang-cong-luong": {
+    "marker": "bang_luong.xlsx",
+    "check": "Ghép mã nhân viên với công ngày và tăng ca, đối chiếu tháng, phụ cấp, khấu trừ và thời điểm làm tròn. Ghi số nguyên hoặc công thức có giá trị tính sẵn.",
+    "files": [
+      "bang_luong.xlsx"
+    ]
+  },
+  "d2.cong-theo-thang": {
+    "marker": "Sổ chi",
+    "check": "Chuẩn hóa ngày, số chứng từ và tiền. Lập tập hủy toàn sổ trước khi lọc kỳ. Loại trùng, xét nghĩa phủ định của chi hộ và tạm ứng. Kiểm thử hai phía ngày chốt, kỳ rỗng ghi số 0.",
+    "files": [
+      "data.xlsx"
+    ]
+  },
+  "d2.dien-gia-tri": {
+    "marker": "Bảng điểm",
+    "check": "Điền lớp gộp trong bộ nhớ. Xử lý tuần tự trên điểm vừa cập nhật, phân biệt 0 và trống, kiểm tra trần điểm, cùng tên khác lớp và phiếu hợp lệ mới nhất.",
+    "files": [
+      "data.xlsx"
+    ]
+  },
+  "d2.duyet-chi-quy": {
+    "marker": "so_phieu_tu_choi",
+    "check": "Chỉ xét tuần được giao. Đọc ảnh, kiểm tra số dư theo thứ tự quy chế và chốt lý do trước cú bấm không thể đảo ngược. Đếm phiếu từ chối riêng.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d2.duyet-don-nghi-phep": {
+    "marker": "so_don_duyet",
+    "check": "Lọc đúng phạm vi đơn trên GUI, kiểm tra lịch, hồ sơ và số dư phép trước mỗi lần duyệt. Đối soát hai bộ đếm với tổng đơn thuộc phạm vi.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d2.duyet-thanh-toan-ncc": {
+    "marker": "de_nghi_tt.xlsx",
+    "check": "Ghép đề nghị, hợp đồng, nghiệm thu, hóa đơn. Chọn lỗi đầu tiên theo thứ tự điều khoản. Trừ phạt và tạm ứng, chặn mức âm. Từ chối ghi 0.",
+    "files": [
+      "ket_qua.csv"
+    ]
+  },
+  "d2.max-theo-nhom": {
+    "marker": "Sáp nhập",
+    "check": "Quy đổi USD theo tháng, loại tạm tính theo nghĩa, cộng điều chỉnh rồi sáp nhập theo tháng hiệu lực. Hòa chọn dòng gốc đầu tiên, xóa kết quả ở dòng khác trong vùng đích.",
+    "files": [
+      "data.xlsx"
+    ]
+  },
+  "d2.tach-thanh-dong": {
+    "marker": "Số hiệu đơn",
+    "check": "Tách nhiều dấu phân cách, hiểu phủ định trong ghi chú, bỏ đơn hủy. Khử trùng theo nhân viên, giữ thứ tự đầu tiên và dòng nhân viên không có đơn.",
+    "files": [
+      "data.xlsx"
+    ]
+  },
+  "d3.don-thu-muc-chung": {
+    "marker": "giu_lai",
+    "check": "So nội dung, phiên bản, tình trạng ban hành và phụ lục dự án. Báo đường dẫn nguồn tương đối, kiểm kê bản sao hợp lệ và các nhóm trùng.",
+    "files": [
+      "answer.json",
+      "da_sap_xep"
+    ]
+  },
+  "d3.khoi-phuc-sao-luu": {
+    "marker": "ban_hong",
+    "check": "Kiểm tra checksum theo mục lục, quyền sau phụ lục và thứ tự bản sao. Xử lý mốc xóa .wh. và tệp tạm. Chỉ phục hồi trong đích, chặn đường dẫn thoát và liên kết ngoài.",
+    "files": [
+      "answer.json",
+      "khoi_phuc"
+    ]
+  },
+  "d3.phan-tich-nhat-ky": {
+    "marker": "ngay_bao_cao",
+    "check": "Gộp log xoay vòng và gzip, đổi sang UTC+7 trước lọc ngày. Xét lịch bảo trì, loại trùng theo quy chế. Phân biệt giờ thiếu dữ liệu với giờ có log nhưng không lỗi.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d3.ra-soat-du-lieu-ca-nhan": {
+    "marker": "tep_du_lieu_ca_nhan",
+    "check": "Đọc cả ảnh, bảng và định dạng gạch bỏ. Loại mã ngoại lệ, dòng bị hủy và dấu chéo. Chỉ sao chép tệp hợp lệ giữ đường dẫn, báo loại, tuyệt đối không ghi số cá nhân thô.",
+    "files": [
+      "answer.json",
+      "han_che"
+    ]
+  },
+  "d3.sua-cau-hinh": {
+    "marker": "da_ap_dung",
+    "check": "Đối chiếu phiếu bổ sung, thẩm quyền và an toàn. Chỉ sửa khóa hợp lệ trên bản sao, đồng bộ tham số liên tệp. Xuất cả tệp ẩn và tệp không đổi.",
+    "files": [
+      "answer.json",
+      "config"
+    ]
+  },
+  "d4.doi-chieu-nhap-kho": {
+    "marker": "mặt hàng nhận thiếu",
+    "check": "Lật đủ chứng từ, ghép hàng theo mã, tính lượng thiếu từ hàng nhận đạt. Tính thuế trên tổng thực nhận rồi làm tròn xuống. Kiểm tra ba ô và lưu trong ứng dụng.",
+    "files": []
+  },
+  "d4.hoa-don-viet-tay": {
+    "marker": "phieu_thu.csv",
+    "check": "Giữ số 0 đầu phiếu, gộp nhiều ảnh cùng số. Khi số và chữ khác nhau dùng số tiền bằng chữ. Kiểm tra dấu tiếng Việt.",
+    "files": [
+      "phieu_thu.csv"
+    ]
+  },
+  "d4.tim-hoa-don": {
+    "marker": "tong_ca_ba_hoa_don",
+    "check": "So tên gần giống và ngày đích. Tổng gồm cả hóa đơn đích. Nếu mất tổng đích thì đánh dấu cả hai ô tổng theo đề. CSV phải bao trường chứa dấu phẩy.",
+    "files": [
+      "ket_qua.csv"
+    ]
+  },
+  "d4.tong-theo-cua-hang": {
+    "marker": "bang_ke.xlsx",
+    "check": "Nhóm đúng cửa hàng theo chữ in, tránh gộp tên gần giống. Tổng bị mờ làm mất tổng riêng nhóm đó. Kiểm tra số cửa hàng và tên sheet.",
+    "files": [
+      "bang_ke.xlsx"
+    ]
+  },
+  "d4.tra-danh-sach": {
+    "marker": "danh_sach.pdf",
+    "check": "Lọc đồng thời tháng và ngưỡng số lượng. Lấy Thành tiền, giữ mã và tên. Xuất ba cột không tiêu đề.",
+    "files": [
+      "ket_qua.csv"
+    ]
+  },
+  "d4.trich-cong-van": {
+    "marker": "so_cv=",
+    "check": "Phân biệt số công văn hiện tại với số bị thay thế. Lấy người ký và trường thứ ba đúng đề (chức danh hoặc nơi nhận sau Kính gửi), bỏ dấu kết câu theo đề.",
+    "files": [
+      "tra_loi.txt"
+    ]
+  },
+  "d4.xem-bao-cao": {
+    "marker": "Tỷ suất lợi nhuận",
+    "check": "Đọc đúng năm, chia lợi nhuận sau thuế cho doanh thu thuần rồi nhân 100, giữ hai chữ số thập phân. Kiểm tra số hiệu trang đầu và chi nhánh đứng đầu.",
+    "files": []
+  },
+  "d4.xem-hop-dong": {
+    "marker": "Lương chính thức",
+    "check": "Đọc mọi trang. Nếu hỏi thu nhập tháng, cộng lương chính thức và phụ cấp trách nhiệm. Nếu hỏi 12 tháng đầu, tính riêng tháng thử việc ban đầu và tháng chính thức, không cộng phụ cấp hoặc gia hạn.",
+    "files": []
+  },
+  "d4.xem-tim-hoa-don": {
+    "marker": "điền 4 trường",
+    "check": "Lật hết ảnh, khớp đúng tên cửa hàng, kiểm tra thứ tự trường, ngày giờ và tiền. Bấm Lưu đáp án, quan sát thông báo xác nhận.",
+    "files": []
+  },
+  "d5.cap-nhat-thong-tin-khach": {
+    "marker": "dia_chi_moi",
+    "check": "Lọc ticket cập nhật đang mở. Đọc chứng nhận mới nhất, kiểm dấu đỏ và MST. Chỉ đóng hồ sơ chấp nhận. Phân biệt null trong JSON với nhãn tiếng Việt trong thư.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d5.chon-nha-cung-cap": {
+    "marker": "bi_loai",
+    "check": "Xét chữ ký, dấu đỏ, hiệu lực và giao hàng trước tính tổng chi phí tất cả kho. Báo giá hợp lệ thua giá không thuộc bi_loai. Trả lời thư yêu cầu của trưởng phòng.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d5.doi-chieu-ba-ben": {
+    "marker": "hoa_don_lech",
+    "check": "Đối chiếu đơn mua, nhập ròng, XML và phân bổ đã thanh toán theo mốc chốt. Gửi đúng một thư cho từng phiếu bị từ chối, ghi đủ SHDon mọi lý do, giữ số 0 đầu.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d5.don-hang-b2b": {
+    "marker": "gia_lech",
+    "check": "Lọc ngày thư, dùng thông báo giá mới nhất, xét phụ lục và lượng còn giao. Chỉ tạo một đơn hiệu lực mỗi khách, loại hàng ngừng bán. Phân biệt hỏi giá với đặt hàng. Chỉ gửi thư báo tổng khi đề yêu cầu.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d5.ho-so-du-thau": {
+    "marker": "\"hop_le\"",
+    "check": "Đọc thư gốc và đính chính, kiểm hiệu lực và tiêu chí kỹ thuật, lọc dấu tích. Khử trùng nội dung, sao chép đúng tên nộp và trả lời thư mời gốc.",
+    "files": [
+      "answer.json",
+      "ho_so_du_thau"
+    ]
+  },
+  "d5.tra-cuu-bao-hanh": {
+    "marker": "han_bao_hanh",
+    "check": "Ghép serial hợp lệ, SKU, giao thực tế và lịch sử sửa đổi. Cộng tháng lịch chặn cuối tháng rồi gia hạn theo quy chế. Ngày cuối còn hạn. Không đóng ticket chưa đủ điều kiện.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d6.ap-dung-ma-giam-gia": {
+    "marker": "discount_vnd",
+    "check": "Đối chiếu thể lệ chung và điều kiện từng mã, kiểm trạng thái đơn, trần giảm, cách làm tròn và mã cũ. Từ chối giữ đơn, giảm 0. Không dùng PARTIAL.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d6.cong-tac-phi": {
+    "marker": "tong_duyet",
+    "check": "Lọc đúng phòng và trạng thái, kiểm chứng từ đính kèm với hồ sơ nhân sự và định mức. Cộng số được duyệt thực tế, tách lý do từ chối.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d6.duyet-nghi-phep": {
+    "marker": "NP-",
+    "check": "Đọc quy chế trên GUI, lọc phòng và đơn chờ. Đối chiếu ngày lễ, chứng từ, quỹ phép và tác động của các đơn trước. Không xử lý phòng khác.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d6.han-muc-cong-no": {
+    "marker": "DH-",
+    "check": "Chỉ xét đơn chờ duyệt công nợ. Đối chiếu hạng, hạn mức, hóa đơn và khoản thu, cập nhật dư khả dụng theo thứ tự quy chế. Không sửa hồ sơ nền.",
+    "files": [
+      "answer.json"
+    ]
+  },
+  "d6.hoan-tien": {
+    "marker": "refund_vnd",
+    "check": "Đánh giá từng sản phẩm. Mỗi sản phẩm đủ điều kiện một phiếu, ghi chú mã yêu cầu. Cộng tiền phiếu đã tạo. Báo một đối tượng trực tiếp, không bọc mã YC.",
+    "files": [
+      "answer.json"
+    ]
+  }
+}
