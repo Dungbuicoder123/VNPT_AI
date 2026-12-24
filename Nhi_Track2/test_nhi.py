@@ -1,8 +1,11 @@
 import unittest, json, tempfile
 from pathlib import Path
-from nhi import RULES, detect,system_prompt
+from nhi import RULES, detect, detect_safe, model_policy, system_prompt
 from nhi.check import answer,validate,SC,read
-from openpyxl import Workbook
+try:
+    from openpyxl import Workbook
+except ImportError:
+    Workbook = None
 
 class Test(unittest.TestCase):
     def setUp(self):
@@ -44,6 +47,7 @@ class Test(unittest.TestCase):
         answer(key,d,t)
         self.assertRaises(ValueError,answer,key,d,'')
 
+    @unittest.skipUnless(Workbook is not None, 'Cần cài openpyxl để chạy test Excel')
     def test_workbook(self):
         src=self.root/'files'
         src.mkdir()
@@ -95,6 +99,26 @@ class Test(unittest.TestCase):
 
     def test_gui(self):
         self.assertEqual(validate('điền 4 trường',self.root)['result'],'GUI_ONLY')
+
+    def test_model_policy_and_round2_fallback(self):
+        # Đảm bảo không dùng reasoning_effort='high' (VNPT V Pro không hỗ trợ)
+        model, opts = model_policy('conflict')
+        self.assertEqual(model, 'v-pro')
+        self.assertIn(opts['reasoning_effort'], {'low', 'medium', 'xhigh'})
+        self.assertGreaterEqual(opts['max_tokens'], 8192)
+        # Đảm bảo prompt không crash khi gặp đề mới ở Vòng 2
+        self.assertIsNone(detect_safe('Đề thi vòng 2 hoàn toàn mới không có marker'))
+        prompt = system_prompt('Đề thi vòng 2 hoàn toàn mới về hóa đơn PDF')
+        self.assertIn('600 giây', prompt)
+        # Đảm bảo 24:00 trong nhật ký hợp lệ
+        log_ans = dict(
+            ngay_bao_cao='2026-04-12',
+            tong_loi=0,
+            theo_dich_vu={},
+            su_co=[],
+            khoang_thieu=[dict(dich_vu='api', tu_gio_vn='2026-04-12 22:00', den_gio_vn='2026-04-12 24:00')],
+        )
+        answer('phan-tich-nhat-ky', log_ans, '')
 
 if __name__=='__main__':
     unittest.main()

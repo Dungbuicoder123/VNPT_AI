@@ -15,6 +15,7 @@ from .config import HarnessConfig, ModelRegistry
 from .context_manager import compact_messages
 from .interfaces import PromptProvider, ToolRegistry
 from .llm_client import ContextOverflowError, VNPTLLMClient
+from .prompts import Track2PromptProvider
 from .tools import WebRequestTool, default_tools, extract_image_envelope, has_web_write_intent
 from .trajectory import TrajectoryRecorder
 
@@ -60,8 +61,15 @@ class TeamAgent(BaseAgent):
         self.tool_registry = tool_registry or ToolRegistry(
             default_tools(max_output_chars=self.harness_config.max_tool_output_chars)
         )
-        self.prompt_provider = prompt_provider or PromptProvider()
+        self.prompt_provider = prompt_provider or Track2PromptProvider()
         self._llm_client_override = llm_client_override
+
+    def _build_prompt(self, method_name: str, instruction: str) -> str:
+        fn = getattr(self.prompt_provider, method_name)
+        try:
+            return fn(instruction)
+        except TypeError:
+            return fn()
 
     async def setup(self, environment: Any) -> None:
         """Prepare container working directory (/app/output) via environment.exec only."""
@@ -111,7 +119,7 @@ class TeamAgent(BaseAgent):
         if cfg.enable_initial_planning:
             step_counter += 1
             plan_messages = [
-                {"role": "system", "content": self.prompt_provider.planner_system_prompt()},
+                {"role": "system", "content": self._build_prompt("planner_system_prompt", instruction)},
                 {"role": "user", "content": instruction},
             ]
             try:
@@ -151,7 +159,7 @@ class TeamAgent(BaseAgent):
             )
 
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": self.prompt_provider.executor_system_prompt()},
+            {"role": "system", "content": self._build_prompt("executor_system_prompt", instruction)},
             {"role": "user", "content": user_prompt},
         ]
         tools_schema = self.tool_registry.schemas()

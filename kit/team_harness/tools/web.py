@@ -13,17 +13,47 @@ _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # General-purpose intent keywords indicating the task may require mutating web state.
 _WRITE_INTENT_RE = re.compile(
     r"(?i)\b("
-    r"hủy|huỷ|đổi|thay\s+đổi|cập\s+nhật|chỉnh\s+sửa|sửa|xóa|xoá|gửi|tạo|thêm|"
-    r"đặt|xếp\s+lịch|đăng\s+ký|phản\s+hồi|trả\s+lời|xác\s+nhận|duyệt|nộp|"
+    r"hủy|huỷ|đổi|thay\s+đổi|cập\s+nhật|chỉnh\s+sửa|sửa|xóa|xoá|"
+    r"gửi\s+(?:thư|email|phản\s+hồi|trả\s+lời|yêu\s+cầu|phiếu|báo\s+cáo)|"
+    r"tạo\s+(?:đơn|phiếu|mới|lịch|yêu\s+cầu)|lập\s+phiếu|thêm\s+(?:mới|đơn|phiếu)|"
+    r"xếp\s+lịch|đăng\s+ký|phản\s+hồi|trả\s+lời\s+(?:thư|email|khách|đúng|vào)|"
+    r"xác\s+nhận|duyệt|từ\s+chối|nộp|đóng\s+(?:yêu\s+cầu|đơn|ticket|hồ\s+sơ)|"
     r"cancel|reschedule|update|edit|modify|change|delete|remove|send|create|"
     r"add|book|schedule|submit|reply|confirm|approve|post|put|patch"
     r")\b"
 )
 
+# Clauses explicitly forbidding mutations (stripped before matching positive write verbs).
+_NEGATED_CLAUSE_RE = re.compile(
+    r"(?i)(?:"
+    r"(?:tuyệt\s+đối\s+)?không(?:\s+(?:được|cần|nên|tự\s+ý|thực\s+hiện))?[^.\n;]*"
+    r"|(?:do\s+not|don't|never|must\s+not)[^.\n;]*"
+    r")"
+)
+
+# Explicit read-only declaration on web tasks.
+_EXPLICIT_READ_ONLY_RE = re.compile(
+    r"(?i)(?:đây\s+là\s+việc\s+tra\s+cứu|chỉ\s+(?:được\s+phép\s+)?tra\s+cứu|read[\s-]*only)"
+)
+
+_GUI_ENDPOINT_RE = re.compile(r"(?i)(?:gui\.local|/v1/action\b|\.gui_token)")
+
 
 def has_web_write_intent(instruction: str) -> bool:
-    """Return True if the task instruction appears to permit mutating web requests."""
-    return bool(_WRITE_INTENT_RE.search(instruction or ""))
+    """Return True if the task instruction appears to permit mutating web/GUI requests.
+
+    Strips negated prohibition clauses (e.g. 'không tạo, sửa, hủy hay xóa...') and respects
+    explicit read-only declarations so lookup-only tasks stay in read-only mode.
+    """
+    text = instruction or ""
+    if not text.strip():
+        return False
+    if _GUI_ENDPOINT_RE.search(text):
+        return True
+    if _EXPLICIT_READ_ONLY_RE.search(text):
+        return False
+    cleaned = _NEGATED_CLAUSE_RE.sub(" ", text)
+    return bool(_WRITE_INTENT_RE.search(cleaned))
 
 
 _WEB_SCRIPT = r"""

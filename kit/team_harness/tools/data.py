@@ -67,14 +67,27 @@ else:
 """
 
 # Pure-Python legacy Vietnamese encoding converter script executed inside the container.
+# Supports standard TCVN3 (TCVN 5712), VNI-Windows, VISCII (RFC 1456), VIQR, and Windows-1258.
 _VN_ENCODING_SCRIPT = r"""
 import os
-import re
 import unicodedata
 
-# TCVN3 (ABC) 1-byte codepoints (0xA1..0xFE) -> Unicode
+# Standard TCVN3 (TCVN 5712) 1-byte codepoints (uppercase + lowercase) -> Unicode
 _TCVN3_MAP = {
-    0xA1: "Ă", 0xA2: "Â", 0xA3: "Ê", 0xA4: "Ô", 0xA5: "Ơ", 0xA6: "Ư", 0xA7: "Đ",
+    # Uppercase accented + base vowels (note: excludes \t=0x09, \n=0x0A, \r=0x0D)
+    0x83: "Á", 0x80: "À", 0x81: "Ả", 0x82: "Ã", 0x84: "Ạ", 0xA2: "Â",
+    0xC4: "Ấ", 0xC1: "Ầ", 0xC2: "Ẩ", 0xC3: "Ẫ", 0x86: "Ậ", 0xA1: "Ă",
+    0xC0: "Ắ", 0xAF: "Ằ", 0xBA: "Ẳ", 0xBF: "Ẵ", 0x85: "Ặ", 0xA7: "Đ",
+    0x8A: "É", 0x87: "È", 0x88: "Ẻ", 0x89: "Ẽ", 0x8B: "Ẹ", 0xA3: "Ê",
+    0xDA: "Ế", 0xC5: "Ề", 0xCD: "Ể", 0xD9: "Ễ", 0x8C: "Ệ", 0x90: "Í",
+    0x8D: "Ì", 0x8E: "Ỉ", 0x8F: "Ĩ", 0x91: "Ị", 0x95: "Ó", 0x92: "Ò",
+    0x93: "Ỏ", 0x94: "Õ", 0x96: "Ọ", 0xA4: "Ô", 0xFF: "Ố", 0xDB: "Ồ",
+    0xE0: "Ổ", 0xF0: "Ỗ", 0x97: "Ộ", 0xA5: "Ơ", 0x9B: "Ớ", 0x98: "Ờ",
+    0x99: "Ở", 0x9A: "Ỡ", 0x9C: "Ợ", 0x01: "Ú", 0x9D: "Ù", 0x9E: "Ủ",
+    0x9F: "Ũ", 0x02: "Ụ", 0xA6: "Ư", 0x11: "Ứ", 0x04: "Ừ", 0x05: "Ử",
+    0x06: "Ữ", 0x12: "Ự", 0x16: "Ý", 0x13: "Ỳ", 0x14: "Ỷ", 0x15: "Ỹ",
+    0x17: "Ỵ",
+    # Lowercase
     0xA8: "ă", 0xA9: "â", 0xAA: "ê", 0xAB: "ô", 0xAC: "ơ", 0xAD: "ư", 0xAE: "đ",
     0xB5: "à", 0xB6: "ả", 0xB7: "ã", 0xB8: "á", 0xB9: "ạ",
     0xBB: "ằ", 0xBC: "ẳ", 0xBD: "ẵ", 0xBE: "ắ", 0xC6: "ặ",
@@ -90,87 +103,121 @@ _TCVN3_MAP = {
     0xFA: "ỳ", 0xFB: "ỷ", 0xFC: "ỹ", 0xFD: "ý", 0xFE: "ỵ",
 }
 
-# VNI-Windows 2-char sequences + single chars (Đ/đ, Ư/ư, Ơ/ơ)
-_VNI_TWO_CHAR = {
-    "aù": "à", "aû": "ả", "aõ": "ã", "aù": "à", "aù": "à",
-    "aù": "à", "aù": "à",
+# Standard VNI-Windows 2-byte and 1-byte byte sequences -> Unicode
+_VNI_TWO = {
+    b"\x41\xd9": "Á", b"\x61\xf9": "á", b"\x41\xd8": "À", b"\x61\xf8": "à",
+    b"\x41\xdb": "Ả", b"\x61\xfb": "ả", b"\x41\xd5": "Ã", b"\x61\xf5": "ã",
+    b"\x41\xcf": "Ạ", b"\x61\xef": "ạ", b"\x41\xc2": "Â", b"\x61\xe2": "â",
+    b"\x41\xc1": "Ấ", b"\x61\xe1": "ấ", b"\x41\xc0": "Ầ", b"\x61\xe0": "ầ",
+    b"\x41\xc5": "Ẩ", b"\x61\xe5": "ẩ", b"\x41\xc3": "Ẫ", b"\x61\xe3": "ẫ",
+    b"\x41\xc4": "Ậ", b"\x61\xe4": "ậ", b"\x41\xca": "Ă", b"\x61\xea": "ă",
+    b"\x41\xc9": "Ắ", b"\x61\xe9": "ắ", b"\x41\xc8": "Ằ", b"\x61\xe8": "ằ",
+    b"\x41\xda": "Ẳ", b"\x61\xfa": "ẳ", b"\x41\xdc": "Ẵ", b"\x61\xfc": "ẵ",
+    b"\x41\xcb": "Ặ", b"\x61\xeb": "ặ",
+    b"\x45\xd9": "É", b"\x65\xf9": "é", b"\x45\xd8": "È", b"\x65\xf8": "è",
+    b"\x45\xdb": "Ẻ", b"\x65\xfb": "ẻ", b"\x45\xd5": "Ẽ", b"\x65\xf5": "ẽ",
+    b"\x45\xcf": "Ẹ", b"\x65\xef": "ẹ", b"\x45\xc2": "Ê", b"\x65\xe2": "ê",
+    b"\x45\xc1": "Ế", b"\x65\xe1": "ế", b"\x45\xc0": "Ề", b"\x65\xe0": "ề",
+    b"\x45\xc5": "Ể", b"\x65\xe5": "ể", b"\x45\xc3": "Ễ", b"\x65\xe3": "ễ",
+    b"\x45\xc4": "Ệ", b"\x65\xe4": "ệ",
+    b"\x4f\xd9": "Ó", b"\x6f\xf9": "ó", b"\x4f\xd8": "Ò", b"\x6f\xf8": "ò",
+    b"\x4f\xdb": "Ỏ", b"\x6f\xfb": "ỏ", b"\x4f\xd5": "Õ", b"\x6f\xf5": "õ",
+    b"\x4f\xcf": "Ọ", b"\x6f\xef": "ọ", b"\x4f\xc2": "Ô", b"\x6f\xe2": "ô",
+    b"\x4f\xc1": "Ố", b"\x6f\xe1": "ố", b"\x4f\xc0": "Ồ", b"\x6f\xe0": "ồ",
+    b"\x4f\xc5": "Ổ", b"\x6f\xe5": "ổ", b"\x4f\xc3": "Ỗ", b"\x6f\xe3": "ỗ",
+    b"\x4f\xc4": "Ộ", b"\x6f\xe4": "ộ",
+    b"\xd4\xd9": "Ớ", b"\xf4\xf9": "ớ", b"\xd4\xd8": "Ờ", b"\xf4\xf8": "ờ",
+    b"\xd4\xdb": "Ở", b"\xf4\xfb": "ở", b"\xd4\xd5": "Ỡ", b"\xf4\xf5": "ỡ",
+    b"\xd4\xcf": "Ợ", b"\xf4\xef": "ợ",
+    b"\x55\xd9": "Ú", b"\x75\xf9": "ú", b"\x55\xd8": "Ù", b"\x75\xf8": "ù",
+    b"\x55\xdb": "Ủ", b"\x75\xfb": "ủ", b"\x55\xd5": "Ũ", b"\x75\xf5": "ũ",
+    b"\x55\xcf": "Ụ", b"\x75\xef": "ụ",
+    b"\xd6\xd9": "Ứ", b"\xf6\xf9": "ứ", b"\xd6\xd8": "Ừ", b"\xf6\xf8": "ừ",
+    b"\xd6\xdb": "Ử", b"\xf6\xfb": "ử", b"\xd6\xd5": "Ữ", b"\xf6\xf5": "ữ",
+    b"\xd6\xcf": "Ự", b"\xf6\xef": "ự",
+    b"\x59\xd9": "Ý", b"\x79\xf9": "ý", b"\x59\xd8": "Ỳ", b"\x79\xf8": "ỳ",
+    b"\x59\xdb": "Ỷ", b"\x79\xfb": "ỷ", b"\x59\xd5": "Ỹ", b"\x79\xf5": "ỹ",
 }
-# Complete VNI-Windows combining marks on base vowels
-_VNI_BASE_TONES = {
-    "a": {"ù": "à", "û": "ả", "õ": "ã", "ù": "à", "ù": "à"},
+_VNI_ONE = {
+    0xD1: "Đ", 0xF1: "đ",
+    0xD4: "Ơ", 0xF4: "ơ",
+    0xD6: "Ư", 0xF6: "ư",
+    0xCD: "Í", 0xED: "í", 0xCC: "Ì", 0xEC: "ì",
+    0xC6: "Ỉ", 0xE6: "ỉ", 0xD3: "Ĩ", 0xF3: "ĩ",
+    0xD2: "Ị", 0xF2: "ị", 0xCE: "Ỵ", 0xEE: "ỵ",
 }
-_VNI_SEQ = {
-    # a
-    "aù": "à", "aû": "ả", "aõ": "ã", "aï": "ạ", "aé": "á",
-    "AÙ": "À", "AÛ": "Ả", "AÕ": "Ã", "AÏ": "Ạ", "AÉ": "Á",
-    # ă
-    "aê": "ă", "aè": "ằ", "aú": "ắ", "aü": "ẳ", "aã": "ẵ", "aë": "ặ",
-    "AÊ": "Ă", "AÈ": "Ằ", "AÚ": "Ắ", "AÜ": "Ẳ", "AÃ": "Ẵ", "AË": "Ặ",
-    # â
-    "aâ": "â", "aà": "ầ", "aá": "ấ", "aå": "ẩ", "aã": "ẫ", "aä": "ậ",
-    "AÂ": "Â", "AÀ": "Ầ", "AÁ": "Ấ", "AÅ": "Ẩ", "AÃ": "Ẫ", "AÄ": "Ậ",
-    # e
-    "eù": "è", "eû": "ẻ", "eõ": "ẽ", "eï": "ẹ", "eé": "é",
-    "EÙ": "È", "EÛ": "Ẻ", "EÕ": "Ẽ", "EÏ": "Ẹ", "EÉ": "É",
-    # ê
-    "eâ": "ê", "eà": "ề", "eá": "ế", "eå": "ể", "eã": "ễ", "eä": "ệ",
-    "EÂ": "Ê", "EÀ": "Ề", "EÁ": "Ế", "EÅ": "Ể", "EÃ": "Ễ", "EÄ": "Ệ",
-    # o
-    "où": "ò", "oû": "ỏ", "oõ": "õ", "oï": "ọ", "oé": "ó",
-    "OÙ": "Ò", "OÛ": "Ỏ", "OÕ": "Õ", "OÏ": "Ọ", "OÉ": "Ó",
-    # ô
-    "oâ": "ô", "oà": "ồ", "oá": "ố", "oå": "ổ", "oã": "ỗ", "oä": "ộ",
-    "OÂ": "Ô", "OÀ": "Ồ", "OÁ": "Ố", "OÅ": "Ổ", "OÃ": "Ỗ", "OÄ": "Ộ",
-    # ơ
-    "ôù": "ờ", "ôû": "ở", "ôõ": "ỡ", "ôï": "ợ", "ôé": "ớ",
-    "ÔÙ": "Ờ", "ÔÛ": "Ở", "ÔÕ": "Ỡ", "ÔÏ": "Ợ", "ÔÉ": "Ớ",
-    # u
-    "uù": "ù", "uû": "ủ", "uõ": "ũ", "uï": "ụ", "ué": "ú",
-    "UÙ": "Ù", "UÛ": "Ủ", "UÕ": "Ũ", "UÏ": "Ụ", "UÉ": "Ú",
-    # ư
-    "öù": "ừ", "öû": "ử", "öõ": "ữ", "öï": "ự", "öé": "ứ",
-    "ÖÙ": "Ừ", "ÖÛ": "Ử", "ÖÕ": "Ữ", "ÖÏ": "Ự", "ÖÉ": "Ứ",
-    # y
-    "yù": "ỳ", "yû": "ỷ", "yõ": "ỹ", "yï": "ỵ", "yé": "ý",
-    "YÙ": "Ỳ", "YÛ": "Ỷ", "YÕ": "Ỹ", "YÏ": "Ỵ", "YÉ": "Ý",
-    # i
-    "ì": "ì", "æ": "ỉ", "ó": "ĩ", "í": "í", "ò": "ị",
+
+# Standard VISCII (RFC 1456) 1-byte map -> Unicode
+_VISCII_MAP = {
+    0xC1: "Á", 0xC0: "À", 0xC4: "Ả", 0xC3: "Ã", 0x80: "Ạ", 0xC2: "Â",
+    0x84: "Ấ", 0x85: "Ầ", 0x86: "Ẩ", 0x06: "Ẫ", 0x87: "Ậ", 0xC5: "Ă",
+    0x81: "Ắ", 0x82: "Ằ", 0x02: "Ẳ", 0x05: "Ẵ", 0x83: "Ặ", 0xD0: "Đ",
+    0xC9: "É", 0xC8: "È", 0xCB: "Ẻ", 0x88: "Ẽ", 0x89: "Ẹ", 0xCA: "Ê",
+    0x8A: "Ế", 0x8B: "Ề", 0x8C: "Ể", 0x8D: "Ễ", 0x8E: "Ệ", 0xCD: "Í",
+    0xCC: "Ì", 0x9B: "Ỉ", 0xCE: "Ĩ", 0x98: "Ị", 0xD3: "Ó", 0xD2: "Ò",
+    0x99: "Ỏ", 0xA0: "Õ", 0x9A: "Ọ", 0xD4: "Ô", 0x8F: "Ố", 0x90: "Ồ",
+    0x91: "Ổ", 0x92: "Ỗ", 0x93: "Ộ", 0xB4: "Ơ", 0x95: "Ớ", 0x96: "Ờ",
+    0x97: "Ở", 0xB3: "Ỡ", 0x94: "Ợ", 0xDA: "Ú", 0xD9: "Ù", 0x9C: "Ủ",
+    0x9D: "Ũ", 0x9E: "Ụ", 0xBF: "Ư", 0xBA: "Ứ", 0xBB: "Ừ", 0xBC: "Ử",
+    0xFF: "Ữ", 0xB9: "Ự", 0xDD: "Ý", 0x9F: "Ỳ", 0x14: "Ỷ", 0x19: "Ỹ",
+    0x1E: "Ỵ",
+    0xE1: "á", 0xE0: "à", 0xE4: "ả", 0xE3: "ã", 0xD5: "ạ", 0xE2: "â",
+    0xA4: "ấ", 0xA5: "ầ", 0xA6: "ẩ", 0xE7: "ẫ", 0xA7: "ậ", 0xE5: "ă",
+    0xA1: "ắ", 0xA2: "ằ", 0xC6: "ẳ", 0xC7: "ẵ", 0xA3: "ặ", 0xF0: "đ",
+    0xE9: "é", 0xE8: "è", 0xEB: "ẻ", 0xA8: "ẽ", 0xA9: "ẹ", 0xEA: "ê",
+    0xAA: "ế", 0xAB: "ề", 0xAC: "ể", 0xAD: "ễ", 0xAE: "ệ", 0xED: "í",
+    0xEC: "ì", 0xEF: "ỉ", 0xEE: "ĩ", 0xB8: "ị", 0xF3: "ó", 0xF2: "ò",
+    0xF6: "ỏ", 0xF5: "õ", 0xF7: "ọ", 0xF4: "ô", 0xAF: "ố", 0xB0: "ồ",
+    0xB1: "ổ", 0xB2: "ỗ", 0xB5: "ộ", 0xBD: "ơ", 0xBE: "ớ", 0xB6: "ờ",
+    0xB7: "ở", 0xDE: "ỡ", 0xFE: "ợ", 0xFA: "ú", 0xF9: "ù", 0xFC: "ủ",
+    0xFB: "ũ", 0xF8: "ụ", 0xDF: "ư", 0xD1: "ứ", 0xD7: "ừ", 0xD8: "ử",
+    0xE6: "ữ", 0xF1: "ự", 0xFD: "ý", 0xCF: "ỳ", 0xD6: "ỷ", 0xDB: "ỹ",
+    0xDC: "ỵ",
 }
-_VNI_SINGLE = {
-    "ñ": "đ", "Ñ": "Đ",
-    "ô": "ơ", "Ô": "Ơ",
-    "ö": "ư", "Ö": "Ư",
-    "í": "í", "ì": "ì", "æ": "ỉ", "ó": "ĩ", "ò": "ị",
-    "Í": "Í", "Ì": "Ì", "Æ": "Ỉ", "Ó": "Ĩ", "Ò": "Ị",
-}
+
 
 def decode_tcvn3(raw_bytes: bytes) -> str:
     out = []
     for b in raw_bytes:
-        if b < 0x80:
-            out.append(chr(b))
-        elif b in _TCVN3_MAP:
+        if b in _TCVN3_MAP:
             out.append(_TCVN3_MAP[b])
+        elif b < 0x80:
+            out.append(chr(b))
         else:
             out.append(bytes([b]).decode("cp1252", errors="replace"))
-    return "".join(out)
+    return unicodedata.normalize("NFC", "".join(out))
+
 
 def decode_vni(raw_bytes: bytes) -> str:
-    text = raw_bytes.decode("cp1252", errors="replace")
     out = []
     i = 0
-    n = len(text)
+    n = len(raw_bytes)
     while i < n:
-        if i + 1 < n and text[i : i + 2] in _VNI_SEQ:
-            out.append(_VNI_SEQ[text[i : i + 2]])
+        if i + 1 < n and raw_bytes[i : i + 2] in _VNI_TWO:
+            out.append(_VNI_TWO[raw_bytes[i : i + 2]])
             i += 2
-        elif text[i] in _VNI_SINGLE:
-            out.append(_VNI_SINGLE[text[i]])
+        elif raw_bytes[i] in _VNI_ONE:
+            out.append(_VNI_ONE[raw_bytes[i]])
+            i += 1
+        elif raw_bytes[i] < 0x80:
+            out.append(chr(raw_bytes[i]))
             i += 1
         else:
-            out.append(text[i])
+            out.append(bytes([raw_bytes[i]]).decode("cp1252", errors="replace"))
             i += 1
-    return "".join(out)
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def decode_viscii(raw_bytes: bytes) -> str:
+    out = []
+    for b in raw_bytes:
+        if b in _VISCII_MAP:
+            out.append(_VISCII_MAP[b])
+        elif b < 0x80:
+            out.append(chr(b))
+        else:
+            out.append(bytes([b]).decode("cp1252", errors="replace"))
+    return unicodedata.normalize("NFC", "".join(out))
 
 _VIQR_MAP = [
     ("a(^", "â"), ("a(`", "ầ"), ("a('", "ấ"), ("a(?", "ẩ"), ("a(~", "ẫ"), ("a(.", "ậ"),
@@ -259,6 +306,7 @@ if source_encoding == "auto":
         candidates = {
             "tcvn3": decode_tcvn3(raw_bytes),
             "vni": decode_vni(raw_bytes),
+            "viscii": decode_viscii(raw_bytes),
             "windows-1258": unicodedata.normalize("NFC", raw_bytes.decode("cp1258", errors="replace")),
         }
         try:
@@ -273,6 +321,8 @@ if detected == "tcvn3":
     result = decode_tcvn3(raw_bytes)
 elif detected in ("vni", "vni-windows"):
     result = decode_vni(raw_bytes)
+elif detected == "viscii":
+    result = decode_viscii(raw_bytes)
 elif detected == "viqr":
     result = decode_viqr(raw_bytes.decode("utf-8", errors="replace"))
 elif detected in ("windows-1258", "cp1258"):
@@ -356,11 +406,11 @@ class InspectExcelTool(BaseTool):
 
 
 class VietnameseEncodingTool(BaseTool):
-    """Converts legacy Vietnamese encodings (TCVN3, VNI-Windows, VIQR, CP1258) to UTF-8."""
+    """Converts legacy Vietnamese encodings (TCVN3, VNI-Windows, VISCII, VIQR, CP1258) to UTF-8."""
 
     name = "convert_vietnamese_encoding"
     description = (
-        "Nhận diện và chuyển đổi văn bản/tệp tiếng Việt bảng mã cũ (TCVN3/ABC, VNI-Windows, VIQR, Windows-1258) "
+        "Nhận diện và chuyển đổi văn bản/tệp tiếng Việt bảng mã cũ (TCVN3/ABC, VNI-Windows, VISCII, VIQR, Windows-1258) "
         "sang chuẩn Unicode UTF-8."
     )
     parameters = {
@@ -376,7 +426,7 @@ class VietnameseEncodingTool(BaseTool):
             },
             "source_encoding": {
                 "type": "string",
-                "enum": ["auto", "tcvn3", "vni", "viqr", "windows-1258", "utf-8"],
+                "enum": ["auto", "tcvn3", "vni", "viscii", "viqr", "windows-1258", "utf-8"],
                 "description": "Bảng mã nguồn (mặc định 'auto' để tự động nhận diện).",
             },
             "output_path": {

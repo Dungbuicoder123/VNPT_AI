@@ -1,10 +1,11 @@
-"""Role 2 container tools package."""
+"""Role 2 & Role 3 container tools package."""
 from __future__ import annotations
 
 from ..interfaces import BaseTool, DefaultShellTool
 from .common import extract_image_envelope
 from .data import InspectExcelTool, VietnameseEncodingTool
 from .media import InspectImageTool, ReadPDFTool
+from .validator import ValidateOutputTool
 from .web import WebRequestTool, has_web_write_intent
 
 
@@ -21,6 +22,7 @@ def default_tools(
         InspectImageTool(),
         InspectExcelTool(max_output_chars=max_output_chars),
         VietnameseEncodingTool(max_output_chars=max_output_chars),
+        ValidateOutputTool(max_output_chars=max_output_chars),
     ]
 
 
@@ -28,6 +30,7 @@ __all__ = [
     "InspectExcelTool",
     "InspectImageTool",
     "ReadPDFTool",
+    "ValidateOutputTool",
     "VietnameseEncodingTool",
     "WebRequestTool",
     "default_tools",

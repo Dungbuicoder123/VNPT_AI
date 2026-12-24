@@ -152,7 +152,7 @@ class PromptProvider:
     IMPORTANT: Keep all prompts general-purpose. Never hardcode solutions for specific tasks.
     """
 
-    def planner_system_prompt(self) -> str:
+    def planner_system_prompt(self, instruction: str = "") -> str:
         return (
             "Bạn là kỹ sư lập kế hoạch cho một AI Agent hoạt động trong Docker container. "
             "Hãy đọc kỹ đề bài và lập kế hoạch ngắn gọn, rõ ràng theo từng bước:\n"
@@ -164,7 +164,7 @@ class PromptProvider:
             "Trả lời ngắn gọn, không chào hỏi."
         )
 
-    def executor_system_prompt(self) -> str:
+    def executor_system_prompt(self, instruction: str = "") -> str:
         return (
             "Bạn là AI Agent tự chủ làm việc trong Docker container (thư mục /app). "
             "Hãy dùng công cụ được cung cấp để hoàn thành chính xác yêu cầu đề bài.\n"

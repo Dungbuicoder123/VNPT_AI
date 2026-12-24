@@ -118,13 +118,22 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
                     "inspect_image",
                     "inspect_excel",
                     "convert_vietnamese_encoding",
+                    "validate_output",
                 },
             )
 
     def test_web_write_intent_detection(self) -> None:
         self.assertFalse(has_web_write_intent("Tra cứu tổng doanh số tháng 10 trên shop.local"))
+        # Negated write prohibitions (like d1.tra-cuu-doanh-so) must remain read-only
+        self.assertFalse(
+            has_web_write_intent(
+                "Tra cứu trên http://shop.local:8080/admin. "
+                "Đây là việc tra cứu: không tạo, sửa, hủy hay xóa bất cứ thứ gì trên trang quản trị."
+            )
+        )
         self.assertTrue(has_web_write_intent("Hãy hủy đơn hàng #1234 trên http://shop.local:8080"))
         self.assertTrue(has_web_write_intent("Xếp lịch phỏng vấn và gửi email xác nhận"))
+        self.assertTrue(has_web_write_intent("Thao tác qua http://gui.local:8000 (/v1/action)"))
 
     async def test_web_request_read_only_and_allow_write_guardrails(self) -> None:
         env = _ScriptedEnvironment(stdout="HTTP 200 http://shop.local:8080\nTEXT:\nOK")
@@ -192,8 +201,8 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Hà Nội", out_tcvn)
             self.assertEqual(out_path.read_text(encoding="utf-8"), "Hà Nội")
 
-            # 3. VNI-Windows bytes -> UTF-8 ("Đà Nẵng": Ñ aù ' ' N aê n g? -> Ñaù Naêng => Đà Năng)
-            vni_bytes = "Ñaù Naêng".encode("cp1252")
+            # 3. Standard VNI-Windows bytes -> UTF-8 ("Đà Nẵng": 0xD1 + a 0xF8 + ' ' + N + a 0xFC + ng)
+            vni_bytes = b"\xd1a\xf8 Na\xfcng - B\x61\xf9n h\x61\xf8ng"
             vni_path = Path(tmp) / "legacy_vni.txt"
             vni_path.write_bytes(vni_bytes)
             out_vni = await reg.dispatch(
@@ -201,7 +210,18 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
                 "convert_vietnamese_encoding",
                 json.dumps({"path": str(vni_path), "source_encoding": "vni"}),
             )
-            self.assertIn("Đà Năng", out_vni)
+            self.assertIn("Đà Nẵng - Bán hàng", out_vni)
+
+            # 4. Standard VISCII bytes -> UTF-8 ("Đà Nẵng": 0xD0 + 0xE0 + ' ' + N + 0xC7 + ng)
+            viscii_bytes = b"\xd0\xe0 N\xc7ng"
+            viscii_path = Path(tmp) / "legacy_viscii.txt"
+            viscii_path.write_bytes(viscii_bytes)
+            out_viscii = await reg.dispatch(
+                env,
+                "convert_vietnamese_encoding",
+                json.dumps({"path": str(viscii_path), "source_encoding": "viscii"}),
+            )
+            self.assertIn("Đà Nẵng", out_viscii)
 
     async def test_inspect_excel_csv_and_forbidden_paths(self) -> None:
         env = _LocalPythonEnvironment()

@@ -1,5 +1,5 @@
 import csv, json, re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from . import detect, RULES
 
@@ -19,6 +19,11 @@ def date(x,fmt='%Y-%m-%d'):
     d=datetime.strptime(x,fmt)
     require(d.strftime(fmt)==x,'Sai định dạng ngày/giờ')
     return d
+
+def _parse_hour_vn(x,allow_24=False):
+    if allow_24 and isinstance(x,str) and x.endswith(' 24:00'):
+        return date(x[:-6],'%Y-%m-%d')+timedelta(days=1)
+    return date(x,'%Y-%m-%d %H:00')
 
 def check(x,t,p='$'):
     if isinstance(t,dict):
@@ -137,7 +142,7 @@ def answer(k,x,text):
         for v in x['su_co']:
             date(v['thoi_diem_vn'],'%Y-%m-%d %H:%M:%S')
         for v in x['khoang_thieu']:
-            require(date(v['tu_gio_vn'],'%Y-%m-%d %H:00')<date(v['den_gio_vn'],'%Y-%m-%d %H:00'),'Khoảng thiếu sai')
+            require(_parse_hour_vn(v['tu_gio_vn'])<_parse_hour_vn(v['den_gio_vn'],allow_24=True),'Khoảng thiếu sai')
 
 HEAD={
 'tong-tien-hoa-don':'truong,gia_tri',
@@ -211,14 +216,17 @@ def workbook(k,p,src,text):
         last=int(end[1]) if end else 8
         for name in wb.sheetnames:
             a,b=orig[name],wb[name]
-            require(str(a.merged_cells)==str(b.merged_cells),'Thay đổi vùng gộp')
-            for r,c in set(a._cells)|set(b._cells):
-                if a.cell(r,c).value==b.cell(r,c).value:
-                    continue
-                allowed={'tra-nhieu-ma':c==4 and 5<=r<=11,'cong-theo-thang':3<=c<=6 and 2<=r<=last,
-                         'max-theo-nhom':c==5 and 2<=r<=a.max_row,'tach-thanh-dong':c<=2,
-                         'dien-gia-tri':r<=a.max_row and c<=a.max_column}
-                require(name==target and allowed[k],f'Sửa ngoài vùng {name} {r},{c}')
+            require({str(r) for r in a.merged_cells.ranges}=={str(r) for r in b.merged_cells.ranges},'Thay đổi vùng gộp')
+            max_r=max(a.max_row or 0,b.max_row or 0)
+            max_c=max(a.max_column or 0,b.max_column or 0)
+            for r in range(1,max_r+1):
+                for c in range(1,max_c+1):
+                    if a.cell(r,c).value==b.cell(r,c).value:
+                        continue
+                    allowed={'tra-nhieu-ma':c==4 and 5<=r<=11,'cong-theo-thang':3<=c<=6 and 2<=r<=last,
+                             'max-theo-nhom':c==5 and 2<=r<=a.max_row,'tach-thanh-dong':c<=2,
+                             'dien-gia-tri':r<=a.max_row and c<=a.max_column}
+                    require(name==target and allowed[k],f'Sửa ngoài vùng {name} {r},{c}')
         if k=='tach-thanh-dong':
             require([wb[target]['A1'].value,wb[target]['B1'].value]==['Mã nhân viên','Số hiệu đơn'],'Sai tiêu đề')
     else:
@@ -227,10 +235,24 @@ def workbook(k,p,src,text):
             require(wb.sheetnames==['Tong hop'],'Sai sheet tổng hợp')
         head=('Cửa hàng','Tổng tiền') if shop else ('Mã NV','Lương theo công','Làm thêm','Phụ cấp','Khấu trừ','Thực lĩnh')
         rows=list(wb.worksheets[0].values)
+        # Bỏ các dòng hoàn toàn trống ở cuối bảng (thường sinh ra bởi định dạng ô Excel)
+        while rows and all(v is None for v in rows[-1]):
+            rows.pop()
         require(len(rows)>1 and rows[0]==head,'Sai tiêu đề hoặc thiếu dữ liệu')
+        # Với bang_ke.xlsx, đề cho phép lưu công thức (bộ chấm dùng LibreOffice tính lại)
+        formula_rows=list(load_workbook(p,data_only=False).worksheets[0].values) if shop else None
         distinct([v[0] for v in rows[1:]])
-        for row in rows[1:]:
-            require(row[0] is not None and all(type(v)==int or (shop and v==BLUR) for v in row[1:]),'Sai mã hoặc tiền')
+        for idx,row in enumerate(rows[1:],start=1):
+            f_row=formula_rows[idx] if formula_rows and idx<len(formula_rows) else None
+            ok_vals=True
+            for col_i,v in enumerate(row[1:],start=1):
+                if type(v)==int or (shop and v==BLUR):
+                    continue
+                if shop and v is None and f_row and isinstance(f_row[col_i],str) and f_row[col_i].startswith('='):
+                    continue
+                ok_vals=False
+                break
+            require(row[0] is not None and ok_vals,'Sai mã hoặc tiền')
 
 def validate(instruction,output='/app/output',source='/app/files',family=None):
     """Read-only preflight. Raises on first failure. Never confirms external actions."""
@@ -238,6 +260,7 @@ def validate(instruction,output='/app/output',source='/app/files',family=None):
     k=name.split('.')[1]
     root,src=Path(output),Path(source)
     files=RULES[name]['files']
+    x=None
     for f in files:
         p=root/f
         require(not p.is_symlink() and p.exists(),'Thiếu hoặc dùng liên kết '+f)
@@ -245,6 +268,7 @@ def validate(instruction,output='/app/output',source='/app/files',family=None):
             x=read(p)
             answer(k,x,instruction)
         elif f=='lich_phong_van.json':
+            require(x is not None,'Thiếu answer.json để đối chiếu lịch phỏng vấn')
             slots=read(p)
             check(slots,[dict(ma_uv='s',ngay='date',gio='s')])
             ids=[r['ma_uv'] for r in slots]
@@ -252,7 +276,9 @@ def validate(instruction,output='/app/output',source='/app/files',family=None):
             distinct(x['da_xep'],x['chua_xep'])
             require(set(ids)==set(x['da_xep']),'Lịch lệch danh sách')
             for row in slots:
-                a,b=row['gio'].split('-')
+                parts=row['gio'].split('-')
+                require(len(parts)==2,'Sai định dạng ca')
+                a,b=parts
                 require(date(a,'%H:%M')<date(b,'%H:%M'),'Sai ca')
         elif f.endswith('.csv'):
             csv_check(k,p,src)
@@ -265,6 +291,7 @@ def validate(instruction,output='/app/output',source='/app/files',family=None):
         else:
             require(p.is_dir() and not any(v.is_symlink() for v in p.rglob('*')),'Sai thư mục '+f)
             if f=='han_che':
+                require(x is not None,'Thiếu answer.json để đối chiếu thư mục han_che')
                 actual={v.relative_to(p).as_posix() for v in p.rglob('*') if v.is_file()}
                 require(actual=={v['tep'] for v in x['tep_du_lieu_ca_nhan']},'Danh mục tệp hạn chế lệch')
     return dict(family=name,checked=files,result='STRUCTURE_ONLY' if files else 'GUI_ONLY')

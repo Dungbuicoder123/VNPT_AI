@@ -37,9 +37,9 @@ VNPTAI_MODELS=vnptai-hackathon-2026/v-swift,vnptai-hackathon-2026/v-flash,vnptai
 | Hạng mục | Trạng thái | Ghi chú |
 |---|---|---|
 | **Vai trò 1 – Harness & LLM Core** | **Hoàn thành v0.1.0** | Đã dựng xong `kit/team_harness/`, pass unit test offline |
-| **Vai trò 2 – Tools & Environment** | **Hoàn thành v0.2.0** | Đã xong `kit/team_harness/tools/` (web + chặn ghi, PDF/ảnh `image_url`, Excel, TCVN3/VNI/VIQR), pass 11/11 unit test offline |
-| **Vai trò 3 – Prompt & Domain Logic** | Chưa bắt đầu | Đã có sẵn `PromptProvider` để nâng cấp prompt tổng quát |
-| **Vai trò 4 – QA, Batch & Submit** | Chưa bắt đầu | Chờ chạy `track2 doctor` & test 6 task mẫu trên Linux/WSL |
+| **Vai trò 2 – Tools & Environment** | **Hoàn thành v0.2.1** | `kit/team_harness/tools/` (web + chặn ghi đã sửa phủ định/GUI, PDF/ảnh `image_url`, Excel, TCVN3/VNI/VISCII/VIQR, `validate_output`) |
+| **Vai trò 3 – Prompt & Domain Logic** | **Hoàn thành v0.3.0** | Đã kiểm định & sửa lỗi `Nhi_Track2/`, tích hợp `Track2PromptProvider` (`prompts.py`) + `ValidateOutputTool` (`tools/validator.py`) vào `TeamAgent` |
+| **Vai trò 4 – QA, Batch & Submit** | **Hoàn thành công cụ QA v0.4.0** *(chờ chạy Docker trên Linux/WSL)* | Đã dựng `kit/team_harness/qa/` (`audit`, `report`, `preflight`), `scripts/run_role4_wsl.sh`, pass toàn bộ unit test & audit toàn vẹn kit |
 
 ---
 
@@ -51,12 +51,15 @@ vnpt_ai/
 ├── ke_hoach_doi_track2.docx           # Kế hoạch phân công 4 vai trò cố định
 ├── Thể lệ và nội quy cuộc thi.docx    # Nội quy bắt buộc của BTC
 ├── VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.0.pdf
+├── scripts/
+│   └── run_role4_wsl.sh               # Script tự động hóa Vai trò 4 trên Linux/WSL (setup/doctor/examples/batch/pack)
+├── Nhi_Track2/                        # Tài liệu phân tích & bộ kiểm thử cục bộ của Vai trò 3 (đã sửa lỗi API/validator)
 └── kit/                               # Starter kit của BTC (KHÔNG sửa track2.json & tasks/)
     ├── .env.team                      # Tự tạo trên máy, KHÔNG commit lên Git
     ├── track2.json                    # Cấu hình chuẩn BTC (KHÔNG SỬA)
     ├── tasks/examples/                # 6 task mẫu có bộ chấm để test
     ├── tasks/public/                  # 100 task vòng public
-    └── team_harness/                  # Mã nguồn Harness của đội (Vai trò 1 đã dựng)
+    └── team_harness/                  # Mã nguồn Harness của đội
         ├── __init__.py                # Export TeamAgent, __version__
         ├── agent.py                   # TeamAgent(BaseAgent) – vòng lặp lập kế hoạch & thực thi
         ├── config.py                  # Đọc VNPTAI_MODELS, giới hạn token/timeout/retry
@@ -64,15 +67,24 @@ vnpt_ai/
         ├── context_manager.py         # Ước lượng token & rút gọn ngữ cảnh an toàn
         ├── trajectory.py              # Ghi trajectory.json atomic + tự động xóa API key
         ├── interfaces.py              # Điểm cắm cho Vai trò 2 (BaseTool) & Vai trò 3 (PromptProvider)
-        ├── tools/                     # Bộ công cụ container (Vai trò 2 đã dựng)
+        ├── prompts.py                 # Track2PromptProvider & model_policy chuẩn API (Vai trò 3)
+        ├── tools/                     # Bộ công cụ container (Vai trò 2 + 3)
         │   ├── __init__.py            # Export default_tools() nạp tự động trong TeamAgent
         │   ├── common.py              # Chạy Python trong container (zlib+b64) & gói image_url
         │   ├── web.py                 # WebRequestTool + cookie /app/.session + chặn ghi read-only
         │   ├── media.py               # ReadPDFTool & InspectImageTool (nén ảnh chuẩn image_url)
-        │   └── data.py                # InspectExcelTool & VietnameseEncodingTool (TCVN3/VNI/VIQR)
+        │   ├── data.py                # InspectExcelTool & VietnameseEncodingTool (TCVN3/VNI/VISCII/VIQR/CP1258)
+        │   └── validator.py           # ValidateOutputTool kiểm tra đầu ra trong container
+        ├── qa/                        # Bộ công cụ QA, phân tích trajectory & preflight nộp bài (Vai trò 4)
+        │   ├── __init__.py
+        │   ├── __main__.py            # CLI: python -m team_harness.qa <audit|report|preflight>
+        │   ├── audit.py               # Kiểm toàn vẹn kit, CHECKSUMS, bảo mật Git & tuân thủ tĩnh
+        │   └── report.py              # Phân tích trajectory, điểm, db_diff, hạn mức 150M token & ZIP <=200MB
         └── tests/                     # Bộ unit test offline (không cần Harbor/API thật)
             ├── test_harness.py        # Test lõi Harness (Vai trò 1)
-            └── test_tools.py          # Test bộ công cụ & multimodal (Vai trò 2)
+            ├── test_tools.py          # Test bộ công cụ & multimodal (Vai trò 2)
+            ├── test_prompts.py        # Test PromptProvider, model_policy & ValidateOutputTool (Vai trò 3)
+            └── test_qa.py             # Test QA audit, trajectory analyzer, preflight & hồi quy d1 (Vai trò 4)
 ```
 
 ---
@@ -95,43 +107,29 @@ vnpt_ai/
   4. `InspectExcelTool` (`inspect_excel`) & `VietnameseEncodingTool` (`convert_vietnamese_encoding` trong `tools/data.py`): xem trước cấu trúc sheet/dòng/cột `.xlsx`/`.xls`/`.csv` và chuyển đổi bảng mã tiếng Việt cũ (`TCVN3/ABC`, `VNI-Windows`, `VIQR`, `Windows-1258`) sang `UTF-8`.
 - **Việc duy trì:** Tinh chỉnh thêm parser hoặc hỗ trợ định dạng mới nếu Vai trò 4 phát hiện case đặc biệt khi chạy `track2` thật.
 
-### Vai trò 3 – Prompt & Domain Logic Engineer *(Cần làm ngay)*
-- **Làm ở đâu:** Tạo file `kit/team_harness/prompts.py` kế thừa `PromptProvider` (trong `kit/team_harness/interfaces.py`) để ghi đè `planner_system_prompt()` và `executor_system_prompt()`, rồi gán làm mặc định trong `TeamAgent.__init__` (`kit/team_harness/agent.py`).
-- **Cần tập trung:**
-  1. Tối ưu prompt **tổng quát** (nhắc agent đọc kỹ PDF quy ước/chính sách trước khi tính, viết script Python kiểm chứng, kiểm tra định dạng `/app/output/answer.json` / `.csv` / `.xlsx` trước khi dừng).
-  2. Xử lý tổng quát các tình huống biên: thiếu dữ liệu (`KHONG_DU_DU_LIEU`), làm tròn/định dạng ngày `YYYY-MM-DD`, không sửa file gốc trong `/app/files/`.
+### Vai trò 3 – Prompt & Domain Logic Engineer *(Đã hoàn thành & tích hợp v0.3.0)*
+- **Đã hoàn tất:**
+  - Sửa các lỗi trong gói bàn giao `Nhi_Track2/` (`reasoning_effort="high"` không hợp lệ trên `v-pro` -> `"xhigh"`, fallback an toàn cho đề mới Vòng 2, sửa lỗi `merged_cells`, `data_only=True` với công thức, `_cells`, dòng trống Excel và mốc `24:00`).
+  - Tạo `kit/team_harness/prompts.py` (`Track2PromptProvider` kế thừa `PromptProvider`) tổng quát theo nhóm khả năng môi trường (không hard-code task), tách riêng prompt cho Planner (`v-pro`) và Executor (`v-swift`), hướng dẫn đủ 7 công cụ và quy trình Desktop GUI `gui.local:8000`, gắn mặc định trong `TeamAgent.__init__`.
+  - Tạo `kit/team_harness/tools/validator.py` (`ValidateOutputTool`) chạy kiểm tra `/app/output` ngay **bên trong container** qua `environment.exec`.
 
-### Vai trò 4 – QA, Evaluation & Submission Lead *(Cần làm ngay)*
-1. Trên môi trường **Linux x86_64 hoặc Windows WSL**, cài đặt kit:
-   ```bash
-   cd kit
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install .
-   ```
-2. Tạo file `kit/.env.team` (không commit lên Git):
-   ```env
-   VNPTAI_API_KEY=<key của đội>
-   VNPTAI_BASE_URL=https://api.genai.vnpt.vn/llm/v1
-   VNPTAI_MODELS=vnptai-hackathon-2026/v-swift,vnptai-hackathon-2026/v-flash,vnptai-hackathon-2026/v-pro
-   ```
-3. Kiểm tra máy & gateway:
-   ```bash
-   track2 doctor
-   ```
-4. Chạy thử trên task mẫu `d1` (so sánh với `oracle`):
-   ```bash
-   track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 -a oracle
-   track2 run -p tasks/examples/d1.tra-cuu-doanh-so.s0001 --agent-import-path team_harness.agent:TeamAgent
-   ```
-5. Khi 6 task mẫu ổn định, chạy batch 100 task public và đóng gói nộp bài:
-   ```bash
-   track2 batch run --batch-id b0001 --agent-import-path team_harness.agent:TeamAgent -n 4
-   # Nếu bị gián đoạn giữa chừng:
-   track2 batch resume b0001
-   # Đóng gói (<= 200 MB):
-   track2 submit pack b0001
-   ```
+### Vai trò 4 – QA, Evaluation & Submission Lead *(Đã dựng bộ công cụ QA v0.4.0 – sẵn sàng chạy Linux/WSL)*
+- **Đã hoàn tất (chạy được offline trên mọi máy):**
+  - `python -m team_harness.qa audit` (từ thư mục `kit/`): kiểm tra toàn vẹn `track2.json`, `CHECKSUMS.json`, 106 thư mục task, file rác, bảo mật `.gitignore`/Git, tuân thủ tĩnh `AsyncOpenAI`/không gọi `docker`, và điều kiện môi trường máy.
+  - `python -m team_harness.qa report <job_dir>`: phân tích `result.json`, `trajectory.json`, `db_diff.jsonl`, điểm chấm, phân loại lỗi gửi về Vai trò 1/2/3 và theo dõi hạn mức **150 triệu token**.
+  - `python -m team_harness.qa preflight <batch_id>`: kiểm tra read-only điều kiện nộp bài (`track2.pack`, trùng lượt, thiếu trajectory, lộ API key, dung lượng ZIP ≤ 200 MB).
+  - Script một lệnh cho Linux x86_64 / Windows WSL: `scripts/run_role4_wsl.sh`.
+- **Chạy thực chiến trên máy Linux x86_64 hoặc Windows WSL (có Docker & `kit/.env.team`):**
+  ```bash
+  bash scripts/run_role4_wsl.sh setup
+  bash scripts/run_role4_wsl.sh doctor
+  bash scripts/run_role4_wsl.sh examples
+  bash scripts/run_role4_wsl.sh batch b0001 4
+  # Nếu bị gián đoạn:
+  bash scripts/run_role4_wsl.sh resume b0001
+  # Kiểm tra preflight & đóng gói (<= 200 MB):
+  bash scripts/run_role4_wsl.sh pack b0001
+  ```
 
 ---
 
@@ -160,6 +158,14 @@ python -m unittest discover -s kit/team_harness/tests -v
 ---
 
 ## 6. Nhật ký tiến độ (Changelog – Cập nhật sau mỗi commit)
+
+### `[2026-12-24] v0.4.0 – Sửa lỗi & tích hợp Vai trò 3, sửa bug QA Vai trò 2 và hoàn thiện bộ công cụ Vai trò 4`
+- **Đã làm:**
+  - **Sửa lỗi & tích hợp Vai trò 3:** Sửa lỗi `reasoning_effort='high'` không hợp lệ trên V Pro trong `Nhi_Track2/nhi/__init__.py`, bổ sung fallback an toàn cho đề mới Vòng 2, sửa các lỗi kỹ thuật trong `Nhi_Track2/nhi/check.py` và `test_nhi.py`. Xây dựng `kit/team_harness/prompts.py` (`Track2PromptProvider`) tổng quát và `kit/team_harness/tools/validator.py` (`ValidateOutputTool`) chạy trong container, tích hợp mặc định vào `TeamAgent`.
+  - **Sửa lỗi QA phát hiện ở Vai trò 2:** Sửa `has_web_write_intent()` trong `tools/web.py` để không nhận nhầm câu phủ định (`không tạo, sửa, hủy hay xóa`) trên task chỉ tra cứu `d1` và hỗ trợ đúng thao tác Desktop GUI `gui.local:8000`; sửa bảng mã chuẩn VNI-Windows, bổ sung đầy đủ chữ hoa TCVN3 và thêm VISCII trong `tools/data.py`.
+  - **Hoàn thiện Vai trò 4:** Tạo gói `kit/team_harness/qa/` (`audit.py`, `report.py`, `__main__.py`), script `scripts/run_role4_wsl.sh`, cùng bộ test `test_prompts.py` và `test_qa.py`.
+- **Chưa làm / Bước tiếp theo:**
+  - Chạy `bash scripts/run_role4_wsl.sh setup && doctor && examples` trên máy Linux x86_64 hoặc Windows WSL đã cài Docker và có `kit/.env.team` để đo điểm thật trên 6 task mẫu và tinh chỉnh thực tế (đặc biệt nhóm 23 task GUI `gui.local:8000`) trước khi chạy batch 100 task public.
 
 ### `[2026-12-23] v0.2.0 – Bộ công cụ chuyên biệt cho Container (Vai trò 2)`
 - **Đã làm:**

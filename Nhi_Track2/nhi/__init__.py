@@ -25,20 +25,59 @@ def detect(instruction):
         raise ValueError("Không xác định duy nhất dạng đề. Truyền family đã kiểm tra.")
     return hits[0]
 
+def detect_safe(instruction):
+    """Nhận diện dạng đề an toàn, trả về None nếu không khớp duy nhất (tránh crash ở đề mới)."""
+    try:
+        return detect(instruction)
+    except ValueError:
+        return None
+
+def detect_domain(instruction):
+    """Nhận diện nhóm d1..d6 tổng quát làm phương án dự phòng khi đề không khớp marker cố định."""
+    text = unicodedata.normalize('NFC', instruction or '').casefold()
+    if any(k in text for k in ('doanh số', 'tồn kho', 'nhập kho', 'phiếu chi', 'giá bán', 'giá nhập')):
+        return 'd1'
+    if any(k in text for k in ('.xlsx', 'bảng tính', 'bảng điểm', 'bảng lương', 'sổ chi', 'sheet')):
+        return 'd2'
+    if any(k in text for k in ('bảng mã', '/app/logs', 'sao lưu', '.tar.gz', 'cấu hình', 'dữ liệu cá nhân', '/app/chia_se')):
+        return 'd3'
+    if any(k in text for k in ('hóa đơn', 'phiếu thu', 'công văn', 'hợp đồng', 'báo cáo tài chính')):
+        return 'd4'
+    if any(k in text for k in ('hộp thư', 'phỏng vấn', 'bảo hành', 'dự thầu', 'nhà cung cấp', 'đối chiếu ba bên', 'b2b')):
+        return 'd5'
+    if any(k in text for k in ('hoàn tiền', 'hủy đơn', 'mã giảm giá', 'công tác phí', 'nghỉ phép', 'hạn mức công nợ')):
+        return 'd6'
+    return None
+
 def system_prompt(instruction='', family=None):
-    key = family or detect(instruction)
-    parts = [BASE,DOMAINS[key.split('.')[0]]]
-    if key in RULES:
-        r = RULES[key]
-        parts += [r['check'], 'Kiểm tra thêm theo nguyên đề. Đích dự kiến trong /app/output gồm '+', '.join(r['files']) if r['files'] else 'Chỉ lưu trên giao diện, không tạo answer.json.']
+    key = family if family is not None else detect_safe(instruction)
+    parts = [BASE]
+    if key:
+        domain = key.split('.')[0]
+        if domain in DOMAINS:
+            parts.append(DOMAINS[domain])
+        if key in RULES:
+            r = RULES[key]
+            parts += [r['check'], 'Kiểm tra thêm theo nguyên đề. Đích dự kiến trong /app/output gồm '+', '.join(r['files']) if r['files'] else 'Chỉ lưu trên giao diện, không tạo answer.json.']
+    else:
+        domain = detect_domain(instruction)
+        if domain in DOMAINS:
+            parts.append(DOMAINS[domain])
+        parts.append('Đề bài thuộc dạng tổng quát/mới: trích trực tiếp yêu cầu, đường dẫn đích và ràng buộc từ nguyên văn đề bài, sau đó tự kiểm chứng bằng Python trước khi kết thúc.')
     return '\n'.join(parts)
 
 def model_policy(stage):
-    """Gợi ý cho bộ điều phối, không thực hiện kết nối."""
+    """Gợi ý điều phối 3 model VNPT AI đúng chuẩn API v1.0 (không thực hiện kết nối).
+
+    Lưu ý theo tài liệu VNPT AI Hackathon 2026 mục 3.3:
+    - V Pro chỉ hỗ trợ reasoning_effort trong {'low', 'medium', 'xhigh'} (KHÔNG hỗ trợ 'high').
+    - V Swift / V Flash bật suy luận qua extra_body.chat_template_kwargs.enable_thinking.
+    - Khi bật suy luận cần max_tokens >= 8192.
+    """
     return {
-      'plan': ('v-pro',{'reasoning_effort':'medium'}),
-      'conflict': ('v-pro',{'reasoning_effort':'high'}),
-      'execute': ('v-swift',{'enable_thinking':False}),
-      'verify': ('v-swift',{'enable_thinking':True}),
-      'format': ('v-flash',{'enable_thinking':False})
+      'plan': ('v-pro', {'reasoning_effort': 'medium', 'max_tokens': 8192}),
+      'conflict': ('v-pro', {'reasoning_effort': 'xhigh', 'max_tokens': 8192}),
+      'execute': ('v-swift', {'extra_body': {'chat_template_kwargs': {'enable_thinking': False}}, 'max_tokens': 4096}),
+      'verify': ('v-swift', {'extra_body': {'chat_template_kwargs': {'enable_thinking': True}}, 'max_tokens': 8192}),
+      'format': ('v-flash', {'extra_body': {'chat_template_kwargs': {'enable_thinking': False}}, 'max_tokens': 4096})
     }[stage]
