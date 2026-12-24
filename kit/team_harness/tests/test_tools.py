@@ -119,6 +119,7 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
                     "inspect_excel",
                     "convert_vietnamese_encoding",
                     "validate_output",
+                    "gui_desktop",
                 },
             )
 

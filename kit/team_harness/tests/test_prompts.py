@@ -101,10 +101,13 @@ class TestRole3PromptsAndValidator(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("web_write", caps)
         self.assertIn("Chỉ tra cứu", pp.executor_system_prompt(d1_like))
 
-        # GUI task gets gui_desktop instructions
+        # GUI task gets gui_desktop instructions (both http gui.local and X11 DISPLAY=:99)
         gui_like = "Mở Chromium trên http://gui.local:8000 (token /app/.gui_token) và gọi /v1/screenshot."
         self.assertIn("gui_desktop", detect_capabilities(gui_like))
-        self.assertIn("/v1/screenshot", pp.executor_system_prompt(gui_like))
+        self.assertIn("gui_desktop(action='screenshot'", pp.executor_system_prompt(gui_like))
+
+        x11_like = "Màn hình ảo đã chạy sẵn (DISPLAY=:99, 1280x800). Dùng xdotool để thao tác."
+        self.assertIn("gui_desktop", detect_capabilities(x11_like))
 
     def test_team_agent_uses_track2_prompt_provider_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -41,6 +41,7 @@ Bộ công cụ hiện có:
 - `inspect_image`: nén và xem ảnh (`.png`, `.jpg`...) trực tiếp bằng thị giác.
 - `inspect_excel`: xem tên sheet, kích thước và mẫu dữ liệu `.xlsx`/`.xls`/`.csv`.
 - `convert_vietnamese_encoding`: giải mã tệp/chuỗi bảng mã cũ (`tcvn3`, `vni`, `viscii`, `viqr`, `windows-1258`) sang UTF-8.
+- `gui_desktop`: thao tác trực tiếp trên màn hình desktop ảo (tự hỗ trợ cả `http://gui.local:8000` kèm `/app/.gui_token` lẫn X11 `DISPLAY=:99` với `xdotool`), tự vẽ lưới tọa độ 100px, hỗ trợ phóng to vùng (`crop`), `click`/`double_click`/`drag`/`type`/`key`/`scroll`/`wait` và tự chụp lại màn hình sau thao tác.
 - `validate_output`: tự kiểm tra cú pháp, cấu trúc, kiểu dữ liệu, symlink và tính toàn vẹn đầu ra trong `/app/output` trước khi kết thúc.
 
 Quy trình thực thi 5 bước bắt buộc:
@@ -60,11 +61,12 @@ _CAPABILITY_GUIDES: dict[str, str] = {
         "đối tượng, phòng ban, trạng thái thuộc phạm vi đề bài; đọc lại trang sau khi cập nhật để xác nhận không ghi thừa hoặc ghi trùng."
     ),
     "gui_desktop": (
-        "[Desktop GUI – http://gui.local:8000] Đọc token từ `/app/.gui_token` (KHÔNG in token ra log/output). "
-        "Chụp màn hình bằng `run_shell`: `curl -sS -H \"Authorization: Bearer $(cat /app/.gui_token)\" http://gui.local:8000/v1/screenshot -o /tmp/screen.png`, "
-        "sau đó gọi `inspect_image` trên `/tmp/screen.png` để quan sát tọa độ/nội dung (1280x720). "
-        "Gửi thao tác qua `POST http://gui.local:8000/v1/action` với JSON hợp lệ (`click`, `double_click`, `drag`, `type`, `key`, `scroll`, `wait`), "
-        "rồi chụp lại ảnh màn hình để xác nhận hành động/thông báo đã lưu thành công trước khi chuyển bước."
+        "[Desktop GUI – `gui_desktop`] Luôn ưu tiên dùng công cụ chuyên dụng `gui_desktop` (tự động nhận diện "
+        "`http://gui.local:8000` kèm `/app/.gui_token` hoặc X11 `DISPLAY=:99` + `xdotool`; KHÔNG bao giờ in token ra log). "
+        "Bắt đầu bằng `gui_desktop(action='screenshot', grid=True)` để xem màn hình kèm lưới tọa độ mỗi 100px; "
+        "khi cần đọc chữ nhỏ/hóa đơn mờ/dấu đỏ/chữ ký, dùng `gui_desktop(action='crop', crop_box=[x1, y1, x2, y2])`. "
+        "Thực hiện `click`, `type` (giữ nguyên tiếng Việt có dấu UTF-8, dùng `clear_first=True` nếu cần ghi đè ô cũ), `key` (`Tab`, `Return`), `scroll`; "
+        "mỗi thao tác tự chụp lại ảnh xác nhận — luôn kiểm tra thông báo lưu/trạng thái trên ảnh cuối trước khi kết thúc."
     ),
     "spreadsheet": (
         "[Bảng tính Excel/CSV] Đọc toàn bộ các sheet liên quan; chú ý ô gộp (merged cells), phân biệt ô trống (`None`) với số `0`, "
@@ -102,7 +104,20 @@ def detect_capabilities(instruction: str) -> list[str]:
     text = unicodedata.normalize("NFC", instruction or "").casefold()
     caps: list[str] = []
 
-    is_gui = any(tok in text for tok in ("gui.local", ".gui_token", "/v1/screenshot", "/v1/action", "desktop ảo"))
+    is_gui = any(
+        tok in text
+        for tok in (
+            "gui.local",
+            ".gui_token",
+            "/v1/screenshot",
+            "/v1/action",
+            "desktop ảo",
+            "display=:99",
+            "xdotool",
+            "xvfb",
+            "màn hình ảo",
+        )
+    )
     if is_gui:
         caps.append("gui_desktop")
 

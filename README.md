@@ -37,7 +37,7 @@ VNPTAI_MODELS=vnptai-hackathon-2026/v-swift,vnptai-hackathon-2026/v-flash,vnptai
 | Hạng mục | Trạng thái | Ghi chú |
 |---|---|---|
 | **Vai trò 1 – Harness & LLM Core** | **Hoàn thành v0.1.0** | Đã dựng xong `kit/team_harness/`, pass unit test offline |
-| **Vai trò 2 – Tools & Environment** | **Hoàn thành v0.2.1** | `kit/team_harness/tools/` (web + chặn ghi đã sửa phủ định/GUI, PDF/ảnh `image_url`, Excel, TCVN3/VNI/VISCII/VIQR, `validate_output`) |
+| **Vai trò 2 – Tools & Environment** | **Hoàn thành v0.5.0** | `kit/team_harness/tools/` (web + chặn ghi, PDF/ảnh `image_url`, Excel, TCVN3/VNI/VISCII/VIQR, `validate_output`, **`gui_desktop` hỗ trợ cả `gui.local:8000` & X11 `DISPLAY=:99`**) |
 | **Vai trò 3 – Prompt & Domain Logic** | **Hoàn thành v0.3.0** | Đã kiểm định & sửa lỗi `Nhi_Track2/`, tích hợp `Track2PromptProvider` (`prompts.py`) + `ValidateOutputTool` (`tools/validator.py`) vào `TeamAgent` |
 | **Vai trò 4 – QA, Batch & Submit** | **Hoàn thành công cụ QA v0.4.0** *(chờ chạy Docker trên Linux/WSL)* | Đã dựng `kit/team_harness/qa/` (`audit`, `report`, `preflight`), `scripts/run_role4_wsl.sh`, pass toàn bộ unit test & audit toàn vẹn kit |
 
@@ -52,6 +52,8 @@ vnpt_ai/
 ├── Thể lệ và nội quy cuộc thi.docx    # Nội quy bắt buộc của BTC
 ├── VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.0.pdf
 ├── scripts/
+│   ├── install_wsl_on_d.ps1           # Tự động bật WSL2, tải Ubuntu 24.04 & cài Docker sang thẳng ổ D: (không tốn ổ C:)
+│   ├── setup_ubuntu_docker.sh         # Bootstrap Docker Engine + Harbor 0.27.0 + track2 doctor bên trong WSL2
 │   └── run_role4_wsl.sh               # Script tự động hóa Vai trò 4 trên Linux/WSL (setup/doctor/examples/batch/pack)
 ├── Nhi_Track2/                        # Tài liệu phân tích & bộ kiểm thử cục bộ của Vai trò 3 (đã sửa lỗi API/validator)
 └── kit/                               # Starter kit của BTC (KHÔNG sửa track2.json & tasks/)
@@ -74,6 +76,7 @@ vnpt_ai/
         │   ├── web.py                 # WebRequestTool + cookie /app/.session + chặn ghi read-only
         │   ├── media.py               # ReadPDFTool & InspectImageTool (nén ảnh chuẩn image_url)
         │   ├── data.py                # InspectExcelTool & VietnameseEncodingTool (TCVN3/VNI/VISCII/VIQR/CP1258)
+        │   ├── gui.py                 # DesktopGUITool (gui.local:8000 & X11 DISPLAY=:99, lưới tọa độ 100px, crop)
         │   └── validator.py           # ValidateOutputTool kiểm tra đầu ra trong container
         ├── qa/                        # Bộ công cụ QA, phân tích trajectory & preflight nộp bài (Vai trò 4)
         │   ├── __init__.py
@@ -84,6 +87,7 @@ vnpt_ai/
             ├── test_harness.py        # Test lõi Harness (Vai trò 1)
             ├── test_tools.py          # Test bộ công cụ & multimodal (Vai trò 2)
             ├── test_prompts.py        # Test PromptProvider, model_policy & ValidateOutputTool (Vai trò 3)
+            ├── test_gui.py            # Test DesktopGUITool (HTTP gui.local & X11) trên 23/23 task GUI
             └── test_qa.py             # Test QA audit, trajectory analyzer, preflight & hồi quy d1 (Vai trò 4)
 ```
 
@@ -119,6 +123,11 @@ vnpt_ai/
   - `python -m team_harness.qa report <job_dir>`: phân tích `result.json`, `trajectory.json`, `db_diff.jsonl`, điểm chấm, phân loại lỗi gửi về Vai trò 1/2/3 và theo dõi hạn mức **150 triệu token**.
   - `python -m team_harness.qa preflight <batch_id>`: kiểm tra read-only điều kiện nộp bài (`track2.pack`, trùng lượt, thiếu trajectory, lộ API key, dung lượng ZIP ≤ 200 MB).
   - Script một lệnh cho Linux x86_64 / Windows WSL: `scripts/run_role4_wsl.sh`.
+- **Nếu máy Windows ổ `C:` còn ít dung lượng (cài tự động toàn bộ WSL2 + Ubuntu 24.04 + Docker sang thẳng ổ `D:`):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\install_wsl_on_d.ps1
+  ```
+  *(Lần 1 tự bật WSL2 → khởi động lại Windows 1 lần → chạy lại đúng lệnh trên để tự động import `Ubuntu-Track2` vào `D:\WSL\Ubuntu-Track2`, cài Docker Engine, `harbor==0.27.0`, `track2` và chạy `track2 doctor`.)*
 - **Chạy thực chiến trên máy Linux x86_64 hoặc Windows WSL (có Docker & `kit/.env.team`):**
   ```bash
   bash scripts/run_role4_wsl.sh setup
@@ -158,6 +167,12 @@ python -m unittest discover -s kit/team_harness/tests -v
 ---
 
 ## 6. Nhật ký tiến độ (Changelog – Cập nhật sau mỗi commit)
+
+### `[2026-12-24] v0.5.0 – Công cụ Desktop GUI chuyên dụng cho 23/100 task GUI`
+- **Đã làm:**
+  - Tạo `kit/team_harness/tools/gui.py` (`DesktopGUITool` – tên tool `gui_desktop`) tự động nhận diện và hỗ trợ cả 2 hạ tầng GUI của Track 2: dịch vụ HTTP `http://gui.local:8000` (kèm `/app/.gui_token`, 1280×720) và màn hình ảo X11 `DISPLAY=:99` (`xdotool` + `import`, 1280×800).
+  - Bổ sung vẽ lưới tọa độ 100px giúp click chính xác, chế độ `crop` phóng to vùng ảnh mờ/dấu đỏ/chữ nhỏ, gõ UTF-8 có dấu kèm tùy chọn `clear_first`, và tự chụp ảnh xác nhận sau thao tác qua `image_url` (không làm phình `trajectory.json`, không lộ token).
+  - Nâng cấp `Track2PromptProvider` (`prompts.py`) nhận diện đủ **23/23 task GUI** và bổ sung bộ kiểm thử `test_gui.py`.
 
 ### `[2026-12-24] v0.4.0 – Sửa lỗi & tích hợp Vai trò 3, sửa bug QA Vai trò 2 và hoàn thiện bộ công cụ Vai trò 4`
 - **Đã làm:**
