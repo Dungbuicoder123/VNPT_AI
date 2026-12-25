@@ -35,9 +35,12 @@ except ImportError:  # Allows running offline unit tests on dev machines without
         MODEL_CONNECTION = None
 
     class BaseAgent:  # type: ignore[no-redef]
-        def __init__(self, logs_dir: Path | str = Path("."), model_connection: Any = None, **kwargs: Any) -> None:
+        def __init__(self, logs_dir: Path | str = Path("."), **kwargs: Any) -> None:
             self.logs_dir = Path(logs_dir)
-            self.model_connection = model_connection
+
+        @property
+        def model_connection(self) -> Any:
+            return None
 
 
 class TeamAgent(BaseAgent):
@@ -53,6 +56,7 @@ class TeamAgent(BaseAgent):
         tool_registry: ToolRegistry | None = None,
         prompt_provider: PromptProvider | None = None,
         llm_client_override: Any | None = None,
+        model_connection: Any | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -63,6 +67,16 @@ class TeamAgent(BaseAgent):
         )
         self.prompt_provider = prompt_provider or Track2PromptProvider()
         self._llm_client_override = llm_client_override
+        self._model_connection_override = model_connection
+
+    @staticmethod
+    def name() -> str:
+        """Agent identifier required by Harbor 0.27.0 BaseAgent."""
+        return "vnpt-team-harness"
+
+    def version(self) -> str | None:
+        """Agent version required by Harbor 0.27.0 BaseAgent."""
+        return __version__
 
     def _build_prompt(self, method_name: str, instruction: str) -> str:
         fn = getattr(self.prompt_provider, method_name)
@@ -92,9 +106,10 @@ class TeamAgent(BaseAgent):
                 if isinstance(tool, WebRequestTool):
                     tool.read_only = read_only_web
 
-        api_key = getattr(self.model_connection, "api_key", "") or ""
-        base_url = getattr(self.model_connection, "resolved_base_url", "") or ""
-        fallback_model = getattr(self.model_connection, "model_id", None)
+        conn = self._model_connection_override if self._model_connection_override is not None else self.model_connection
+        api_key = getattr(conn, "api_key", "") or ""
+        base_url = getattr(conn, "resolved_base_url", "") or ""
+        fallback_model = getattr(conn, "model_id", None)
 
         registry = ModelRegistry.from_env(fallback_model_id=fallback_model)
         recorder = TrajectoryRecorder(

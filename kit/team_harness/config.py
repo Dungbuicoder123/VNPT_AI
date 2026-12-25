@@ -87,7 +87,7 @@ class HarnessConfig:
     top_p_no_thinking: float = 0.8
     temperature_thinking: float = 1.0
     top_p_thinking: float = 0.95
-    context_compact_ratio: float = 0.72  # Compact when estimated tokens exceed 72% of window
-    max_tool_output_chars: int = 16_000
+    context_compact_ratio: float = 0.45  # Compact early to avoid 429 TPM bursts on 64K window
+    max_tool_output_chars: int = 10_000
     max_trajectory_field_chars: int = 24_000  # Keeps 100-task zip well under 200 MB
     extra_secrets: list[str] = field(default_factory=list)

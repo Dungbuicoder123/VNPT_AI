@@ -61,7 +61,12 @@ if not extracted and shutil.which("pdftotext"):
         text=True,
     )
     if res.returncode == 0:
-        extracted.append((page_start, res.stdout or ""))
+        pages_raw = (res.stdout or "").split("\x0c")
+        if pages_raw and not pages_raw[-1].strip():
+            pages_raw.pop()
+        total_pages = total_pages or (page_start - 1 + len(pages_raw))
+        for idx, ptxt in enumerate(pages_raw):
+            extracted.append((page_start + idx, ptxt))
 
 text_blocks = [f"--- Trang {p} ---\n{txt.strip()}" for p, txt in extracted if txt.strip()]
 combined_text = "\n\n".join(text_blocks)

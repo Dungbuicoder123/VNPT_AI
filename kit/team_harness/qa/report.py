@@ -50,8 +50,17 @@ def _count_db_diff_entries(trial_dir: Path) -> int:
     total = 0
     for diff_file in trial_dir.rglob("db_diff.jsonl"):
         try:
-            lines = [ln.strip() for ln in diff_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            total += len(lines)
+            for ln in diff_file.read_text(encoding="utf-8").splitlines():
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    obj = json.loads(ln)
+                    if isinstance(obj, dict) and "_end" in obj:
+                        continue
+                except ValueError:
+                    pass
+                total += 1
         except OSError:
             continue
     return total

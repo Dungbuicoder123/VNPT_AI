@@ -289,9 +289,13 @@ def audit_repository(kit_dir: Path, repo_root: Path | None = None) -> dict[str, 
             sys.path.insert(0, str(kit))
         from team_harness.agent import TeamAgent
 
+        abstract_left = getattr(TeamAgent, "__abstractmethods__", frozenset())
         has_contract = (
-            hasattr(TeamAgent, "MODEL_CONNECTION")
+            not abstract_left
+            and hasattr(TeamAgent, "MODEL_CONNECTION")
             and hasattr(TeamAgent, "capabilities")
+            and callable(getattr(TeamAgent, "name", None))
+            and callable(getattr(TeamAgent, "version", None))
             and callable(getattr(TeamAgent, "setup", None))
             and callable(getattr(TeamAgent, "run", None))
         )
@@ -299,9 +303,9 @@ def audit_repository(kit_dir: Path, repo_root: Path | None = None) -> dict[str, 
             _status_row(
                 "harbor_contract",
                 "OK" if has_contract else "FAIL",
-                "TeamAgent khai báo đủ MODEL_CONNECTION, capabilities, setup(), run()"
+                "TeamAgent khai báo đủ MODEL_CONNECTION, capabilities, name(), version(), setup(), run()"
                 if has_contract
-                else "TeamAgent thiếu hợp đồng BaseAgent của Harbor",
+                else f"TeamAgent thiếu hợp đồng BaseAgent của Harbor (abstract còn thiếu: {sorted(abstract_left)})",
             )
         )
     except Exception as exc:

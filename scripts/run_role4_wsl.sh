@@ -12,7 +12,12 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KIT_DIR="${REPO_ROOT}/kit"
-VENV_DIR="${KIT_DIR}/.venv"
+# Prefer native Linux ext4 venv (/opt/track2-venv inside WSL2 virtual disk on D:) for 20x faster Python I/O
+if [[ "${KIT_DIR}" == /mnt/* ]]; then
+    VENV_DIR="${TRACK2_VENV_DIR:-/opt/track2-venv}"
+else
+    VENV_DIR="${TRACK2_VENV_DIR:-${KIT_DIR}/.venv}"
+fi
 AGENT_PATH="team_harness.agent:TeamAgent"
 
 activate_venv() {
@@ -67,7 +72,7 @@ cmd_examples() {
 
 cmd_batch() {
     local batch_id="${1:?Cần truyền batch_id (vd: b0001)}"
-    local conc="${2:-4}"
+    local conc="${2:-2}"
     cd "${KIT_DIR}"
     activate_venv
     echo "=== [Role 4] Kiểm tra trước khi chạy batch ${batch_id} ==="

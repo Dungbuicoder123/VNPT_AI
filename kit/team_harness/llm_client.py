@@ -200,31 +200,39 @@ class VNPTLLMClient:
             if _is_context_overflow(exc):
                 raise ContextOverflowError(str(exc)) from exc
 
-            # Try fallback model once on non-context errors before escalating infra errors.
-            for fb in fallback_aliases:
-                fb_alias, _ = self.registry.resolve(fb)
-                if fb_alias == alias:
-                    continue
+            # Multi-round backoff + model rotation on 429 RateLimitError / 5xx transient gateway errors
+            # so mid-trial rate limits do not wipe out 10+ completed steps of container work.
+            is_rate_limit = type(exc).__name__ == "RateLimitError" or "429" in str(exc)
+            backoff_schedule = (6.0, 14.0, 26.0, 40.0) if is_rate_limit else (2.0, 6.0)
+            candidates = [alias, *[fb for fb in fallback_aliases if self.registry.resolve(fb)[0] != alias]]
+            recovered = False
+
+            for attempt_idx, delay in enumerate(backoff_schedule):
+                await asyncio.sleep(delay)
+                cand_pref = candidates[attempt_idx % len(candidates)]
+                cand_alias, _ = self.registry.resolve(cand_pref)
+                use_same = cand_alias == alias
                 try:
-                    await asyncio.sleep(1.0)
-                    fb_alias, fb_model, fb_kwargs = self.build_request_kwargs(
-                        preferred_alias=fb_alias,
+                    cand_alias, cand_model, cand_kwargs = self.build_request_kwargs(
+                        preferred_alias=cand_alias,
                         messages=messages,
                         tools=tools,
                         tool_choice=tool_choice,
-                        enable_thinking=False,
-                        reasoning_effort=None,
+                        enable_thinking=enable_thinking if use_same else False,
+                        reasoning_effort=reasoning_effort if use_same else None,
                         max_tokens=max_tokens,
                         response_format=response_format,
                     )
-                    response = await self._client.chat.completions.create(**fb_kwargs)
-                    alias, full_model = fb_alias, fb_model
+                    response = await self._client.chat.completions.create(**cand_kwargs)
+                    alias, full_model = cand_alias, cand_model
+                    recovered = True
                     break
-                except Exception as fb_exc:
-                    if _is_context_overflow(fb_exc):
-                        raise ContextOverflowError(str(fb_exc)) from fb_exc
-                    exc = fb_exc
-            else:
+                except Exception as retry_exc:
+                    if _is_context_overflow(retry_exc):
+                        raise ContextOverflowError(str(retry_exc)) from retry_exc
+                    exc = retry_exc
+
+            if not recovered:
                 # Re-raise infra errors directly so Harbor/track2 batch can auto-retry the trial.
                 if _is_infra_error(exc):
                     raise

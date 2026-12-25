@@ -75,8 +75,25 @@ def compact_messages(
     Returns `(new_messages, was_compacted)`.
     """
     budget = int(context_limit * target_ratio)
+    # Proactively trim bulky tool outputs older than the 3 most recent turn groups
+    # even below `budget`, preventing 40K+ prompt growth and 429 TPM rate limits.
+    groups_pre = _group_turns([dict(m) for m in messages])
+    pre_trimmed = False
+    if len(groups_pre) > 5:
+        for g in groups_pre[2:-3]:
+            for m in g:
+                if m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > 2400:
+                    m["content"] = (
+                        m["content"][:1200]
+                        + "\n...[đã rút gọn kết quả công cụ cũ để tiết kiệm token]...\n"
+                        + m["content"][-600:]
+                    )
+                    pre_trimmed = True
+    if pre_trimmed:
+        messages = [m for g in groups_pre for m in g]
+
     if estimate_messages_tokens(messages, tools) <= budget:
-        return messages, False
+        return messages, pre_trimmed
 
     if len(messages) <= 2:
         return messages, False

@@ -9,6 +9,8 @@ kit/.env.team
 __pycache__/
 *.py[cod]
 *.egg-info/
+build/
+kit/build/
 
 # Harbor / track2 run outputs & submission zips
 kit/jobs/
