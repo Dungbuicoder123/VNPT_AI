@@ -298,3 +298,66 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
             traj_raw = (Path(tmp) / "trajectory.json").read_text(encoding="utf-8")
             self.assertNotIn(fake_b64, traj_raw)
             self.assertIn("Đã nạp ảnh /app/files/invoice.png", traj_raw)
+
+    async def test_read_pdf_large_scanned_base64_not_truncated(self) -> None:
+        big_b64 = "A" * 200_000
+        data_url = f"data:image/jpeg;base64,{big_b64}"
+        env = _ScriptedEnvironment(
+            stdout=json.dumps(
+                {
+                    "path": "/app/files/scan.pdf",
+                    "total_pages": 1,
+                    "text": "",
+                    "image_urls": [data_url],
+                }
+            )
+        )
+        reg = ToolRegistry([ReadPDFTool()])
+        out = await reg.dispatch(env, "read_pdf", json.dumps({"path": "/app/files/scan.pdf"}))
+        summary, urls = extract_image_envelope(out)
+        self.assertIn("Đã trích xuất 1 trang ảnh", summary)
+        self.assertEqual(len(urls), 1)
+        self.assertEqual(len(urls[0]), len(data_url))
+
+    async def test_web_request_auto_discovers_spa_api_endpoints(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class _SPAHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                if self.path == "/":
+                    body = b"<!doctype html><html><head><title>App</title></head><body><div id='app'>\xc4\x90ang t\xe1\xba\xa3i \xe1\xbb\xa9ng d\xe1\xbb\xa5ng\xe2\x80\xa6</div><script src='/assets/app.js'></script></body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/assets/app.js":
+                    js = b"async function load(){ await fetch('/api/v1/support-requests'); await fetch('/api/v1/orders'); }"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/javascript")
+                    self.end_headers()
+                    self.wfile.write(js)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _SPAHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            env = _LocalPythonEnvironment()
+            reg = ToolRegistry([WebRequestTool(read_only=True)])
+            out = await reg.dispatch(
+                env,
+                "web_request",
+                json.dumps({"url": f"http://127.0.0.1:{srv.server_address[1]}/", "cookie_file": ""}),
+            )
+            self.assertIn("SPA_API_ENDPOINTS", out)
+            self.assertIn("/api/v1/support-requests", out)
+            self.assertIn("/api/v1/orders", out)
+        finally:
+            srv.shutdown()
+            srv.server_close()

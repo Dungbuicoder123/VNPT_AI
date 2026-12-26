@@ -170,13 +170,13 @@ class TestDesktopGUITool(unittest.IsolatedAsyncioTestCase):
                 self.received_actions,
                 [
                     {"type": "click", "x": 500, "y": 300, "button": "left"},
-                    {"type": "key", "key": "ctrl+a"},
-                    {"type": "key", "key": "BackSpace"},
+                    {"type": "key", "keys": ["ctrl", "a"]},
+                    {"type": "key", "keys": ["BackSpace"]},
                     {"type": "type", "text": "Kết quả cập nhật: CHAP_NHAN"},
                 ],
             )
 
-            # 4. Scroll
+            # 4. Scroll (uses exact Track 2 HTTP GUI schema: x, y, dy in [-10, 10])
             self.received_actions.clear()
             await reg.dispatch(
                 env,
@@ -196,7 +196,61 @@ class TestDesktopGUITool(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(
                 self.received_actions[-1],
-                {"type": "scroll", "delta_y": -5, "x": 640, "y": 360},
+                {"type": "scroll", "x": 640, "y": 360, "dy": -5},
+            )
+
+            # 5. double_click (no extra button key) & key (keys list) & drag
+            self.received_actions.clear()
+            await reg.dispatch(
+                env,
+                "gui_desktop",
+                json.dumps(
+                    {
+                        "action": "double_click",
+                        "x": 120,
+                        "y": 220,
+                        "capture_after": False,
+                        "base_url": self.base_url,
+                        "token_file": str(tok_path),
+                    }
+                ),
+            )
+            await reg.dispatch(
+                env,
+                "gui_desktop",
+                json.dumps(
+                    {
+                        "action": "key",
+                        "key": "ctrl+s",
+                        "capture_after": False,
+                        "base_url": self.base_url,
+                        "token_file": str(tok_path),
+                    }
+                ),
+            )
+            await reg.dispatch(
+                env,
+                "gui_desktop",
+                json.dumps(
+                    {
+                        "action": "drag",
+                        "x": 10,
+                        "y": 20,
+                        "to_x": 100,
+                        "to_y": 200,
+                        "capture_after": False,
+                        "base_url": self.base_url,
+                        "token_file": str(tok_path),
+                    }
+                ),
+            )
+            self.assertEqual(
+                self.received_actions,
+                [
+                    {"type": "double_click", "x": 120, "y": 220},
+                    {"type": "key", "keys": ["ctrl", "s"]},
+                    {"type": "drag", "x": 10, "y": 20, "to_x": 100, "to_y": 200, "button": "left"},
+                ],
             )
 
     async def test_gui_validation_and_forbidden_paths(self) -> None:

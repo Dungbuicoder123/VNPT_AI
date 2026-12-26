@@ -185,6 +185,32 @@ class TestRole1Harness(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(compacted[idx + 1]["role"], "tool")
                 self.assertEqual(compacted[idx + 1]["tool_call_id"], expected_id)
 
+    def test_context_compaction_evicts_older_images_keeping_last_two(self) -> None:
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "task"},
+        ]
+        for i in range(4):
+            messages.append(
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": f"img {i}"},
+                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,AAA{i}"}},
+                    ],
+                }
+            )
+        compacted, did_compact = compact_messages(messages, context_limit=64_000, target_ratio=0.7)
+        self.assertTrue(did_compact)
+        remaining_imgs = [
+            m for m in compacted
+            if isinstance(m.get("content"), list)
+            and any(p.get("type") == "image_url" for p in m["content"])
+        ]
+        self.assertEqual(len(remaining_imgs), 2)
+        self.assertIn("AAA2", remaining_imgs[0]["content"][1]["image_url"]["url"])
+        self.assertIn("AAA3", remaining_imgs[1]["content"][1]["image_url"]["url"])
+
     async def test_shell_tool_blocks_tests_dir_and_bad_json(self) -> None:
         env = _FakeEnvironment()
         reg = ToolRegistry([DefaultShellTool()])

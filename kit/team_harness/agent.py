@@ -6,6 +6,7 @@ Run with:
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from pathlib import Path
 from typing import Any
@@ -129,8 +130,9 @@ class TeamAgent(BaseAgent):
 
         step_counter = 0
         plan_text = ""
+        deadline_monotonic = start_time + cfg.task_time_budget_sec
 
-        # Phase 1: Optional planning with V Pro (reasoning_effort="medium")
+        # Phase 1: Fast initial planning with V Pro (reasoning_effort="low")
         if cfg.enable_initial_planning:
             step_counter += 1
             plan_messages = [
@@ -143,6 +145,7 @@ class TeamAgent(BaseAgent):
                     messages=plan_messages,
                     reasoning_effort=cfg.planner_reasoning_effort,
                     max_tokens=cfg.thinking_max_tokens,
+                    deadline_monotonic=min(deadline_monotonic, start_time + 45.0),
                 )
                 plan_text = (plan_res.message.get("content") or "").strip()
                 recorder.record_step(
@@ -178,6 +181,9 @@ class TeamAgent(BaseAgent):
             {"role": "user", "content": user_prompt},
         ]
         tools_schema = self.tool_registry.schemas()
+        wrap_up_nudged = False
+        consecutive_tool_arg_errors = 0
+        next_override_alias: str | None = None
 
         for exec_iter in range(1, cfg.max_steps + 1):
             elapsed = time.monotonic() - start_time
@@ -190,8 +196,34 @@ class TeamAgent(BaseAgent):
                 recorder.finalize("time_budget_reached")
                 return
 
+            remaining_steps = cfg.max_steps - exec_iter + 1
+            remaining_sec = cfg.task_time_budget_sec - elapsed
+            if (
+                not wrap_up_nudged
+                and exec_iter > 3
+                and (elapsed >= cfg.wrap_up_time_sec or remaining_steps <= cfg.wrap_up_remaining_steps)
+            ):
+                wrap_up_nudged = True
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"[CẢNH BÁO NGÂN SÁCH] Chỉ còn ~{int(remaining_sec)}s và {remaining_steps} bước. "
+                            "Hãy dừng khám phá thêm, tổng hợp ngay dữ liệu đã có, ghi kết quả chính xác vào đúng tệp đích "
+                            "trong /app/output/ (hoặc bấm Lưu trên GUI), gọi `validate_output` kiểm tra nhanh và kết thúc ngay."
+                        ),
+                    }
+                )
+                recorder.record_event(
+                    step=step_counter,
+                    event="wrap_up_nudge",
+                    detail=f"Nhắc chốt kết quả (còn {remaining_sec:.0f}s, {remaining_steps} bước).",
+                )
+
             step_counter += 1
-            active_alias, _ = registry.resolve(cfg.executor_alias)
+            requested_alias = next_override_alias or cfg.executor_alias
+            next_override_alias = None
+            active_alias, _ = registry.resolve(requested_alias)
             ctx_limit = registry.context_limit(active_alias)
             messages, compacted = compact_messages(
                 messages,
@@ -212,12 +244,13 @@ class TeamAgent(BaseAgent):
                     messages=messages,
                     tools=tools_schema,
                     tool_choice="auto",
+                    deadline_monotonic=deadline_monotonic,
                 )
             except ContextOverflowError:
                 messages, _ = compact_messages(
                     messages,
                     context_limit=ctx_limit,
-                    target_ratio=0.45,
+                    target_ratio=0.40,
                     tools=tools_schema,
                     keep_recent_groups=2,
                 )
@@ -231,7 +264,18 @@ class TeamAgent(BaseAgent):
                     messages=messages,
                     tools=tools_schema,
                     tool_choice="auto",
+                    deadline_monotonic=deadline_monotonic,
                 )
+            except (TimeoutError, asyncio.TimeoutError) as exc:
+                if (time.monotonic() - start_time) >= (cfg.task_time_budget_sec - 20.0):
+                    recorder.record_event(
+                        step=step_counter,
+                        event="time_budget_reached",
+                        detail=f"Dừng an toàn khi hết ngân sách lúc gọi LLM ({type(exc).__name__}).",
+                    )
+                    recorder.finalize("time_budget_reached")
+                    return
+                raise
 
             assistant_msg = res.message
             # Keep assistant message intact in history (PDF section 3.5).
@@ -287,6 +331,35 @@ class TeamAgent(BaseAgent):
                 for img_url in pending_image_urls:
                     image_parts.append({"type": "image_url", "image_url": {"url": img_url}})
                 messages.append({"role": "user", "content": image_parts})
+
+            # Detect repeated empty/invalid tool-call loops (e.g., truncated huge script -> `{}`)
+            all_arg_errors = bool(tool_results_log) and all(
+                str(tr.get("output") or "").startswith(
+                    ("ERROR: Thiếu tham số bắt buộc", "ERROR: Tham số JSON không hợp lệ")
+                )
+                for tr in tool_results_log
+            )
+            if all_arg_errors:
+                consecutive_tool_arg_errors += 1
+                if consecutive_tool_arg_errors >= 2:
+                    next_override_alias = cfg.fast_alias
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "[CẢNH BÁO VÒNG LẶP] Bạn vừa gọi công cụ bị thiếu tham số/lỗi JSON liên tiếp "
+                                "(thường do truyền script quá dài trong 1 lệnh). Hãy viết ngắn gọn hơn (< 50 dòng mỗi lệnh) "
+                                "hoặc ghi từng phần vào `/tmp/solve.py` rồi chạy `python3 /tmp/solve.py`."
+                            ),
+                        }
+                    )
+                    recorder.record_event(
+                        step=step_counter,
+                        event="tool_arg_loop_breaker",
+                        detail=f"Phát hiện {consecutive_tool_arg_errors} lần gọi công cụ lỗi JSON/thiếu tham số liên tiếp; tạm chuyển sang {next_override_alias}.",
+                    )
+            else:
+                consecutive_tool_arg_errors = 0
 
             recorder.record_step(
                 step=step_counter,

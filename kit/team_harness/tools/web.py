@@ -60,6 +60,7 @@ _WEB_SCRIPT = r"""
 import html.parser
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -131,6 +132,7 @@ class _CompactHTMLParser(html.parser.HTMLParser):
         self.title = []
         self.text_parts = []
         self.links = []
+        self.scripts = []
         self.forms = []
         self._cur_form = None
         self._cur_link_href = None
@@ -140,6 +142,8 @@ class _CompactHTMLParser(html.parser.HTMLParser):
         tag = tag.lower()
         attr_map = dict(attrs)
         if tag in ("script", "style", "noscript"):
+            if tag == "script" and attr_map.get("src"):
+                self.scripts.append(attr_map["src"])
             self.skip_depth += 1
             return
         if self.skip_depth > 0:
@@ -227,6 +231,37 @@ if parse_html and is_html:
         print("\nFORMS:")
         for form in parser.forms[:10]:
             print(json.dumps(form, ensure_ascii=False))
+    if parser.scripts:
+        print("\nSCRIPTS:")
+        for src in parser.scripts[:10]:
+            print(f"- {src}")
+        is_spa_shell = (len(clean_text) < 320 and not parser.links) or ("đang tải ứng dụng" in clean_text.lower())
+        if is_spa_shell:
+            base_origin = urllib.parse.urlsplit(url)
+            api_paths = []
+            seen_api = set()
+            for src in parser.scripts[:4]:
+                js_url = urllib.parse.urljoin(url, src)
+                if urllib.parse.urlsplit(js_url).netloc != base_origin.netloc:
+                    continue
+                try:
+                    js_req = urllib.request.Request(js_url, headers=headers, method="GET")
+                    with urllib.request.urlopen(js_req, timeout=15) as jr:
+                        js_text = jr.read(300_000).decode("utf-8", errors="replace")
+                    for m in re.findall(r'''['"`](/api/[A-Za-z0-9_/${}.:?=&%-]+)['"`]''', js_text):
+                        if m not in seen_api:
+                            seen_api.add(m)
+                            api_paths.append(m)
+                    for m in re.findall(r'''fetch\s*\(\s*[`'"]([^`'"]{2,120})[`'"]''', js_text):
+                        if m not in seen_api:
+                            seen_api.add(m)
+                            api_paths.append(m)
+                except Exception:
+                    pass
+            if api_paths:
+                print("\nSPA_API_ENDPOINTS (tự động phát hiện từ JS):")
+                for ep in api_paths[:40]:
+                    print(f"- {ep}")
 else:
     print("BODY:\n" + raw)
 """

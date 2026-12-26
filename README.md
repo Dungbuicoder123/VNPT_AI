@@ -168,6 +168,20 @@ python -m unittest discover -s kit/team_harness/tests -v
 
 ## 6. Nhật ký tiến độ (Changelog – Cập nhật sau mỗi commit)
 
+### `[2026-12-26] v0.6.0 – Tối ưu lớn dựa trên phân tích 100 lượt b0006 (43,3 điểm → hướng tới b0007)`
+- **Phân tích nguyên nhân mất điểm ở `b0006` (51/100 task chưa kịp hoàn tất):**
+  1. `ReadPDFTool` cắt `stdout` ở 120K ký tự làm vỡ JSON của mọi PDF bản scan → model Vision không bao giờ nhận được ảnh PDF (hỏng ~15–20 task `d1/d3/d5/d6`).
+  2. `DesktopGUITool` gửi sai tên trường JSON tới `http://gui.local:8000/v1/action` (`key` thay vì `keys: [...]`, `delta_y` thay vì `dy` + `x/y`, dư `button` ở `double_click`, dư `from_x/from_y` ở `drag`) gây 37 lỗi HTTP 400 ở 11 task HTTP GUI.
+  3. `WebRequestTool` xóa thẻ `<script>` khiến ứng dụng SPA (`Đang tải ứng dụng…`) che mất `/assets/app.js` và API `/api/v1/...`, khiến agent tốn 15–35 bước đoán 404.
+  4. `request_timeout_sec=120s` × `sdk_max_retries=2` làm 79 lượt gọi `v-swift` bị treo 120–360 giây/bước (lãng phí hơn 3 giờ và gây 8 `AgentTimeoutError` + 15 `time_budget_reached`).
+  5. `max_steps=35` không có lời nhắc chốt bài gây 27 `max_steps_reached`; ảnh `image_url` cũ không được lược bỏ; `InspectExcelTool` thiếu fallback stdlib khi container không cài `openpyxl`; agent tạo file tạm vào `/app/files/` & `/app/output/`.
+- **Đã sửa:**
+  - `tools/media.py`: nâng `max_output_chars=4_000_000` khi đọc PDF scan, không bao giờ đổ base64 lỗi vào lịch sử.
+  - `tools/gui.py`: sửa chính xác 100% schema `/v1/action` đã kiểm chứng trực tiếp trên image `track2-gui-desktop`, báo `ERROR:` rõ ràng khi HTTP ≥ 400.
+  - `tools/web.py`: tự phát hiện web SPA và trích xuất `SPA_API_ENDPOINTS` từ bundle JS cùng origin.
+  - `tools/data.py`: bổ sung bộ đọc `.xlsx` bằng Python stdlib (`zipfile + ElementTree`) khi container thiếu `openpyxl`.
+  - `config.py`, `llm_client.py`, `agent.py`, `context_manager.py`, `prompts.py`: giảm timeout xuống `45s` kèm `deadline_monotonic`, nâng `max_steps=50` + cảnh báo chốt kết quả trước hạn, chỉ giữ 2 tin nhắn ảnh gần nhất, planner `reasoning_effort="low"`, nhắc lưu mọi file tạm vào `/tmp/` và cấm `curl -b /app/.session`.
+
 ### `[2026-12-24] v0.5.0 – Công cụ Desktop GUI chuyên dụng cho 23/100 task GUI`
 - **Đã làm:**
   - Tạo `kit/team_harness/tools/gui.py` (`DesktopGUITool` – tên tool `gui_desktop`) tự động nhận diện và hỗ trợ cả 2 hạ tầng GUI của Track 2: dịch vụ HTTP `http://gui.local:8000` (kèm `/app/.gui_token`, 1280×720) và màn hình ảo X11 `DISPLAY=:99` (`xdotool` + `import`, 1280×800).

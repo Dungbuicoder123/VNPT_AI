@@ -10,6 +10,7 @@ Implements all rules from VNPT-AI-Hackathon-2026_LLM-API-Integration_v1.0.pdf:
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -181,8 +182,9 @@ class VNPTLLMClient:
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
         fallback_aliases: tuple[str, ...] = ("v-swift", "v-flash"),
+        deadline_monotonic: float | None = None,
     ) -> LLMResult:
-        """Send a chat completion request with smart recovery and fallback."""
+        """Send a chat completion request with deadline-aware timeout, smart recovery, and fallback."""
         alias, full_model, kwargs = self.build_request_kwargs(
             preferred_alias=preferred_alias,
             messages=messages,
@@ -194,20 +196,42 @@ class VNPTLLMClient:
             response_format=response_format,
         )
 
+        def _call_timeout() -> float:
+            base = float(self.config.request_timeout_sec)
+            if deadline_monotonic is None:
+                return base
+            rem = deadline_monotonic - time.monotonic()
+            return max(5.0, min(base, rem - 2.0))
+
+        async def _invoke(req_kwargs: dict[str, Any]) -> Any:
+            return await asyncio.wait_for(
+                self._client.chat.completions.create(**req_kwargs),
+                timeout=_call_timeout(),
+            )
+
         try:
-            response = await self._client.chat.completions.create(**kwargs)
+            response = await _invoke(kwargs)
         except Exception as exc:
             if _is_context_overflow(exc):
                 raise ContextOverflowError(str(exc)) from exc
 
-            # Multi-round backoff + model rotation on 429 RateLimitError / 5xx transient gateway errors
-            # so mid-trial rate limits do not wipe out 10+ completed steps of container work.
+            # Multi-round backoff + model rotation on 429 RateLimitError / timeouts / 5xx errors
+            # bounded strictly by `deadline_monotonic` so Harbor never hard-kills mid-retry.
             is_rate_limit = type(exc).__name__ == "RateLimitError" or "429" in str(exc)
-            backoff_schedule = (6.0, 14.0, 26.0, 40.0) if is_rate_limit else (2.0, 6.0)
+            is_timeout = isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in type(exc).__name__.lower()
+            backoff_schedule = (5.0, 12.0, 22.0, 35.0) if is_rate_limit else ((1.0, 3.0) if is_timeout else (2.0, 6.0))
             candidates = [alias, *[fb for fb in fallback_aliases if self.registry.resolve(fb)[0] != alias]]
+            if is_timeout and len(candidates) > 1:
+                # Rotate away from the stalled model first on timeout
+                candidates = candidates[1:] + candidates[:1]
             recovered = False
 
             for attempt_idx, delay in enumerate(backoff_schedule):
+                if deadline_monotonic is not None:
+                    rem = deadline_monotonic - time.monotonic()
+                    if rem <= 12.0:
+                        break
+                    delay = min(delay, max(0.5, rem - 12.0))
                 await asyncio.sleep(delay)
                 cand_pref = candidates[attempt_idx % len(candidates)]
                 cand_alias, _ = self.registry.resolve(cand_pref)
@@ -223,7 +247,7 @@ class VNPTLLMClient:
                         max_tokens=max_tokens,
                         response_format=response_format,
                     )
-                    response = await self._client.chat.completions.create(**cand_kwargs)
+                    response = await _invoke(cand_kwargs)
                     alias, full_model = cand_alias, cand_model
                     recovered = True
                     break

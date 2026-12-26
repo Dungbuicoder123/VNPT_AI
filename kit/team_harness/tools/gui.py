@@ -225,25 +225,38 @@ try:
             if action == "click":
                 body = {"type": "click", "x": int(x), "y": int(y), "button": button}
             elif action == "double_click":
-                body = {"type": "double_click", "x": int(x), "y": int(y), "button": button}
+                body = {"type": "double_click", "x": int(x), "y": int(y)}
             elif action == "drag":
-                body = {"type": "drag", "from_x": int(x), "from_y": int(y), "to_x": int(to_x), "to_y": int(to_y), "x": int(x), "y": int(y)}
+                body = {
+                    "type": "drag",
+                    "x": int(x),
+                    "y": int(y),
+                    "to_x": int(to_x),
+                    "to_y": int(to_y),
+                    "button": button,
+                }
             elif action == "type":
                 if x is not None and y is not None:
                     _http_action(token, {"type": "click", "x": int(x), "y": int(y), "button": "left"})
                     time.sleep(0.1)
                 if clear_first:
-                    _http_action(token, {"type": "key", "key": "ctrl+a"})
-                    _http_action(token, {"type": "key", "key": "BackSpace"})
+                    _http_action(token, {"type": "key", "keys": ["ctrl", "a"]})
+                    _http_action(token, {"type": "key", "keys": ["BackSpace"]})
                 body = {"type": "type", "text": str(text)}
             elif action == "key":
-                body = {"type": "key", "key": str(key)}
+                if isinstance(key, list):
+                    keys_list = [str(k).strip() for k in key if str(k).strip()]
+                else:
+                    keys_list = [k.strip() for k in str(key).split("+") if k.strip()]
+                body = {"type": "key", "keys": keys_list}
             elif action == "scroll":
-                dy = int(delta_y) if delta_y is not None else (-amount if direction == "down" else amount)
-                body = {"type": "scroll", "delta_y": dy}
-                if x is not None and y is not None:
-                    body["x"] = int(x)
-                    body["y"] = int(y)
+                raw_dy = int(delta_y) if delta_y is not None else (-amount if direction == "down" else amount)
+                if raw_dy == 0:
+                    raw_dy = -3 if direction == "down" else 3
+                dy = max(-10, min(10, raw_dy))
+                sx = int(x) if x is not None else 640
+                sy = int(y) if y is not None else 360
+                body = {"type": "scroll", "x": sx, "y": sy, "dy": dy}
             elif action == "wait":
                 body = {"type": "wait", "seconds": max(0.1, min(wait_sec, 10.0))}
             else:
@@ -447,15 +460,19 @@ class DesktopGUITool(BaseTool):
         if not data.get("ok"):
             return f"ERROR: gui_desktop ({data.get('mode')}/{action}): {data.get('error')}"
 
+        action_res = data.get("action_result")
+        http_failed = isinstance(action_res, dict) and int(action_res.get("http_status") or 200) >= 400
+        status_label = "THẤT BẠI (HTTP error)" if http_failed else "thành công"
+        prefix = "ERROR: " if http_failed else ""
         summary_parts = [
-            f"GUI [{data.get('mode')}] action={action} thành công",
+            f"{prefix}GUI [{data.get('mode')}] action={action} {status_label}",
         ]
         if data.get("orig_size"):
             summary_parts.append(f"màn hình gốc={data['orig_size']} gửi={data.get('sent_size')}")
         if data.get("grid"):
             summary_parts.append("đã vẽ lưới tọa độ 100px")
-        if data.get("action_result") is not None:
-            summary_parts.append(f"kết quả={json.dumps(data['action_result'], ensure_ascii=False)}")
+        if action_res is not None:
+            summary_parts.append(f"kết quả={json.dumps(action_res, ensure_ascii=False)}")
         summary = " | ".join(summary_parts) + "."
 
         data_url = data.get("data_url")

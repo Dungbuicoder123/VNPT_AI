@@ -45,25 +45,100 @@ elif ext == ".xls":
             vals = [str(sh.cell_value(r, c)) for c in range(min(sh.ncols, max_cols))]
             print(f"R{r + 1}: " + " | ".join(vals))
 else:
-    import openpyxl
-    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
-    names = wb.sheetnames
-    print(f"XLSX: {path} | Sheets: {names}")
-    if target_sheet and target_sheet not in names:
-        print(f"ERROR: Sheet '{target_sheet}' không tồn tại.")
-    else:
-        chosen = [target_sheet] if target_sheet else names[:2]
-        for sname in chosen:
-            ws = wb[sname]
-            print(f"\n=== Sheet '{sname}' (rows={ws.max_row}, cols={ws.max_column}) ===")
-            end_r = start_row + max_rows - 1
-            for r_idx, row in enumerate(
-                ws.iter_rows(min_row=start_row, max_row=end_r, max_col=max_cols, values_only=True),
-                start=start_row,
-            ):
-                vals = ["" if v is None else str(v) for v in row]
-                print(f"R{r_idx}: " + " | ".join(vals))
-    wb.close()
+    try:
+        import openpyxl
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        names = wb.sheetnames
+        print(f"XLSX: {path} | Sheets: {names}")
+        if target_sheet and target_sheet not in names:
+            print(f"ERROR: Sheet '{target_sheet}' không tồn tại.")
+        else:
+            chosen = [target_sheet] if target_sheet else names[:2]
+            for sname in chosen:
+                ws = wb[sname]
+                print(f"\n=== Sheet '{sname}' (rows={ws.max_row}, cols={ws.max_column}) ===")
+                end_r = start_row + max_rows - 1
+                for r_idx, row in enumerate(
+                    ws.iter_rows(min_row=start_row, max_row=end_r, max_col=max_cols, values_only=True),
+                    start=start_row,
+                ):
+                    vals = ["" if v is None else str(v) for v in row]
+                    print(f"R{r_idx}: " + " | ".join(vals))
+        wb.close()
+    except ImportError:
+        # Pure-Python stdlib fallback for .xlsx when openpyxl is not installed in the container
+        import re as _re
+        import xml.etree.ElementTree as _ET
+        import zipfile as _zf
+
+        _NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+        _REL_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+        def _col_to_idx(ref):
+            letters = _re.match(r"([A-Z]+)", ref)
+            if not letters:
+                return 0
+            idx = 0
+            for ch in letters.group(1):
+                idx = idx * 26 + (ord(ch) - 64)
+            return idx - 1
+
+        with _zf.ZipFile(path) as z:
+            shared = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                ss_root = _ET.fromstring(z.read("xl/sharedStrings.xml"))
+                for si in ss_root.findall(f"{_NS}si"):
+                    shared.append("".join(t.text or "" for t in si.iter(f"{_NS}t")))
+            wb_root = _ET.fromstring(z.read("xl/workbook.xml"))
+            rels_root = _ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            rid_to_target = {r.attrib["Id"]: r.attrib["Target"] for r in rels_root}
+            sheets_meta = []
+            for sh in wb_root.findall(f".//{_NS}sheet"):
+                sname = sh.attrib["name"]
+                rid = sh.attrib.get(f"{_REL_NS}id", "")
+                tgt = rid_to_target.get(rid, "").lstrip("/")
+                if tgt and not tgt.startswith("xl/"):
+                    tgt = "xl/" + tgt
+                sheets_meta.append((sname, tgt))
+            names = [n for n, _ in sheets_meta]
+            print(f"XLSX (stdlib): {path} | Sheets: {names}")
+            if target_sheet and target_sheet not in names:
+                print(f"ERROR: Sheet '{target_sheet}' không tồn tại.")
+            else:
+                chosen = [m for m in sheets_meta if (m[0] == target_sheet)] if target_sheet else sheets_meta[:2]
+                for sname, tgt in chosen:
+                    if not tgt or tgt not in z.namelist():
+                        continue
+                    sroot = _ET.fromstring(z.read(tgt))
+                    row_elems = sroot.findall(f".//{_NS}sheetData/{_NS}row")
+                    print(f"\n=== Sheet '{sname}' (rows={len(row_elems)}) ===")
+                    end_r = start_row + max_rows - 1
+                    for r_el in row_elems:
+                        r_num = int(r_el.attrib.get("r") or 0)
+                        if r_num < start_row or r_num > end_r:
+                            continue
+                        row_map = {}
+                        max_c = 0
+                        for c_el in r_el.findall(f"{_NS}c"):
+                            ci = _col_to_idx(c_el.attrib.get("r", "A1"))
+                            if ci >= max_cols:
+                                continue
+                            ctype = c_el.attrib.get("t")
+                            v_el = c_el.find(f"{_NS}v")
+                            is_el = c_el.find(f"{_NS}is")
+                            val = ""
+                            if ctype == "s" and v_el is not None and v_el.text is not None:
+                                sidx = int(v_el.text)
+                                val = shared[sidx] if 0 <= sidx < len(shared) else v_el.text
+                            elif ctype == "inlineStr" and is_el is not None:
+                                val = "".join(t.text or "" for t in is_el.iter(f"{_NS}t"))
+                            elif v_el is not None and v_el.text is not None:
+                                val = v_el.text
+                            row_map[ci] = val
+                            if ci + 1 > max_c:
+                                max_c = ci + 1
+                        vals = [row_map.get(i, "") for i in range(max_c)]
+                        print(f"R{r_num}: " + " | ".join(vals))
 """
 
 # Pure-Python legacy Vietnamese encoding converter script executed inside the container.

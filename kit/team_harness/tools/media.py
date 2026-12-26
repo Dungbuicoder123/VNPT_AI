@@ -22,7 +22,7 @@ page_end = PAYLOAD.get("page_end")
 render_images = bool(PAYLOAD.get("render_images", False))
 auto_render_if_scanned = bool(PAYLOAD.get("auto_render_if_scanned", True))
 max_dim = max(256, min(int(PAYLOAD.get("max_dim") or 1280), 2048))
-max_image_pages = 5
+max_image_pages = 4
 
 if not os.path.isfile(path):
     print(json.dumps({"error": f"Không tìm thấy tệp PDF: {path}"}, ensure_ascii=False))
@@ -235,15 +235,15 @@ class ReadPDFTool(BaseTool):
             _PDF_SCRIPT,
             payload=payload,
             timeout_sec=60,
-            max_output_chars=max(self.max_output_chars, 120_000),
+            max_output_chars=4_000_000,
         )
         if not stdout:
             return f"ERROR: Không thể đọc PDF (exit_code={rc}): {stderr}"
         try:
             import json
             data = json.loads(stdout)
-        except Exception:
-            return stdout[: self.max_output_chars]
+        except Exception as exc:
+            return f"ERROR: Phản hồi đọc PDF không hợp lệ ({type(exc).__name__}: {exc}). Hãy thử đọc ít trang hơn (page_start/page_end)."
 
         if data.get("error"):
             return f"ERROR: {data['error']}"

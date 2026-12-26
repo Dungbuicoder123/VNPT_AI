@@ -75,10 +75,31 @@ def compact_messages(
     Returns `(new_messages, was_compacted)`.
     """
     budget = int(context_limit * target_ratio)
-    # Proactively trim bulky tool outputs older than the 3 most recent turn groups
-    # even below `budget`, preventing 40K+ prompt growth and 429 TPM rate limits.
-    groups_pre = _group_turns([dict(m) for m in messages])
+    # 1) Evict older image_url messages (keep only the 2 most recent image messages intact)
+    #    so GUI/OCR multi-turn tasks do not resend 10+ base64 screenshots every step.
+    working = [dict(m) for m in messages]
     pre_trimmed = False
+    img_msg_indices = [
+        idx
+        for idx, m in enumerate(working)
+        if isinstance(m.get("content"), list)
+        and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+    ]
+    if len(img_msg_indices) > 2:
+        for old_idx in img_msg_indices[:-2]:
+            old_parts = working[old_idx]["content"]
+            text_only = [p for p in old_parts if isinstance(p, dict) and p.get("type") == "text"]
+            n_imgs = sum(1 for p in old_parts if isinstance(p, dict) and p.get("type") == "image_url")
+            note = f"[{n_imgs} hình ảnh ở bước cũ đã được lược bỏ để tiết kiệm ngữ cảnh]"
+            if text_only:
+                working[old_idx]["content"] = " ".join(str(p.get("text", "")) for p in text_only) + " " + note
+            else:
+                working[old_idx]["content"] = note
+            pre_trimmed = True
+
+    # 2) Proactively trim bulky tool outputs older than the 3 most recent turn groups
+    #    even below `budget`, preventing 40K+ prompt growth and 429 TPM rate limits.
+    groups_pre = _group_turns(working)
     if len(groups_pre) > 5:
         for g in groups_pre[2:-3]:
             for m in g:
