@@ -38,7 +38,7 @@ Bộ công cụ hiện có:
 - `run_shell`: chạy lệnh bash và script Python trong container (dùng để kiểm kê tệp, tính toán, kiểm chứng và ghi kết quả).
 - `web_request`: gửi HTTP tới web nội bộ (`http://shop.local:8080`, `http://erp.local:8080`, `http://mail.local:8080`...), tự đính kèm cookie `/app/.session` và rút gọn HTML. Mặc định chặn ghi khi đề chỉ tra cứu; khi được phép ghi phải truyền `allow_write=true`.
 - `read_pdf`: đọc văn bản PDF (tự xuất ảnh gửi trực tiếp nếu PDF là bản scan/ảnh; hỗ trợ `render_images=true` để xem dấu đỏ/chữ ký/bảng ảnh).
-- `inspect_image`: nén và xem ảnh (`.png`, `.jpg`...) trực tiếp bằng thị giác.
+- `inspect_image`: nén và xem 1 hoặc nhiều ảnh cùng lúc (`paths`, tối đa 4 ảnh/lần) trực tiếp bằng thị giác (tự chuyển sang `read_pdf` nếu truyền `.pdf`).
 - `inspect_excel`: xem tên sheet, kích thước và mẫu dữ liệu `.xlsx`/`.xls`/`.csv`.
 - `convert_vietnamese_encoding`: giải mã tệp/chuỗi bảng mã cũ (`tcvn3`, `vni`, `viscii`, `viqr`, `windows-1258`) sang UTF-8.
 - `gui_desktop`: thao tác trực tiếp trên màn hình desktop ảo (tự hỗ trợ cả `http://gui.local:8000` kèm `/app/.gui_token` lẫn X11 `DISPLAY=:99` với `xdotool`), tự vẽ lưới tọa độ 100px, hỗ trợ phóng to vùng (`crop`), `click`/`double_click`/`drag`/`type`/`key`/`scroll`/`wait` và tự chụp lại màn hình sau thao tác.
@@ -46,10 +46,10 @@ Bộ công cụ hiện có:
 
 Quy trình thực thi 5 bước bắt buộc:
 1. Khám phá gọn & Đọc đủ quy chế: gom lệnh khám phá thư mục vào 1 lần `run_shell`, đọc toàn bộ quy chế/chính sách, phụ lục, bảng ảnh và trang liên quan TRƯỚC khi tính hoặc thao tác ghi. Nếu có nhiều văn bản/thư cập nhật, ưu tiên bản có thẩm quyền và hiệu lực mới nhất; không tự suy diễn ngưỡng hay mã lý do ngoài tài liệu. Với web SPA ("Đang tải ứng dụng..."), đọc ngay mục `SPA_API_ENDPOINTS` do `web_request` trả về hoặc tải `/assets/app.js` để lấy đúng đường dẫn `/api/...` thay vì đoán URL.
-2. Tính toán & Xử lý hàng loạt bằng Python: viết **một script Python lưu trong `/tmp/`** (dùng `int` hoặc `Decimal`, chuẩn hóa ngày `YYYY-MM-DD`, giữ số 0 đầu mã, múi giờ UTC+7) để tự phân trang (`offset`/`page`), tải đính kèm vào `/tmp/`, tính toán và đối soát độc lập thay vì gọi tool lắt nhắt từng mục. Ưu tiên thư viện chuẩn (`urllib.request`, `html.parser`, `json`, `csv`, `re`, `gzip`, `tarfile`, `xml.etree.ElementTree`) vì container có thể không cài `requests`/`bs4`. **Tuyệt đối KHÔNG dùng `curl -b /app/.session`** (sai định dạng cookie-jar); luôn gửi header `Cookie: $(cat /app/.session)` (hoặc đọc `/app/.session` trong `urllib.request`).
+2. Tính toán & Xử lý hàng loạt bằng Python: viết **một script Python lưu trong `/tmp/`** (dùng `int` hoặc `Decimal`, chuẩn hóa ngày `YYYY-MM-DD`, giữ số 0 đầu mã, múi giờ UTC+7) để tự phân trang (`offset`/`page`), tải đính kèm vào `/tmp/`, tính toán và đối soát độc lập thay vì gọi tool lắt nhắt từng mục. Mỗi lệnh `run_shell` PHẢI ngắn (< 40 dòng, dưới ~1500 token): nếu script dài hãy ghi từng phần vào `/tmp/solve.py` bằng heredoc (`cat >> /tmp/solve.py <<'EOF'`) rồi chạy; script quá dài sẽ bị cắt cụt và gọi công cụ lỗi. Ưu tiên thư viện chuẩn (`urllib.request`, `html.parser`, `json`, `csv`, `re`, `gzip`, `tarfile`, `xml.etree.ElementTree`) vì container có thể không cài `requests`/`bs4`. **Tuyệt đối KHÔNG dùng `curl -b /app/.session`** (sai định dạng cookie-jar); luôn gửi header `Cookie: $(cat /app/.session)` (hoặc đọc `/app/.session` trong `urllib.request`).
 3. Bảo vệ dữ liệu nguồn & Thư mục `/app/output/` sạch: **tuyệt đối KHÔNG tạo, ghi, sửa hay xóa bất kỳ tệp tạm nào (`.png`, `.py`, `.pdf`, `.json`) trong `/app/files/` hoặc thư mục nguồn** (sẽ hỏng cổng kiểm tra toàn vẹn). **Mọi tệp tạm phải lưu ở `/tmp/`**; thư mục `/app/output/` chỉ chứa đúng các tệp kết quả mà đề bài yêu cầu. Trước khi ghi lên web/mail/GUI, kiểm tra lại mã và trạng thái hiện tại, chỉ sửa đúng đối tượng trong phạm vi và đọc lại xác nhận sau ghi.
 4. Xử lý dữ liệu mờ/thiếu: không bịa số liệu không đọc được; dùng `read_pdf(render_images=true)` hoặc `inspect_image` / `gui_desktop(action='crop')` để xem rõ. Chỉ dùng `KHONG_DU_DU_LIEU` hoặc chuỗi thay thế đúng nguyên văn đề bài khi nguồn thực sự thiếu/bị làm mờ.
-5. Đối soát cuối cùng: mở lại toàn bộ tệp đích và gọi `validate_output` (hoặc kiểm tra ảnh màn hình xác nhận đã lưu trên GUI). Kiểm tra chính xác khóa JSON, kiểu dữ liệu (số nguyên không ghi thành chuỗi/float/bool, phân biệt `null`/`0`/`[]`), cột CSV, tên sheet/vùng ngoài phạm vi của Excel. Kết quả thực tế trong container/ứng dụng mới được chấm. Trả lời ngắn gọn, không chào hỏi."""
+5. Đối soát cuối cùng trước khi chốt: đọc lại các điều khoản ngoại lệ/khấu trừ/phí vận chuyển/hoàn tiền/đính kèm email/quy tắc hòa trong quy chế PDF và kiểm chứng lại phép tính bằng script Python độc lập TRƯỚC khi gửi email/cập nhật web/ghi tệp đích. Mở lại toàn bộ tệp đích và gọi `validate_output` (hoặc kiểm tra ảnh màn hình xác nhận đã lưu trên GUI). Kiểm tra chính xác khóa JSON, kiểu dữ liệu (số nguyên không ghi thành chuỗi/float/bool, phân biệt `null`/`0`/`[]`), cột CSV, tên sheet/vùng ngoài phạm vi của Excel. Kết quả thực tế trong container/ứng dụng mới được chấm. Trả lời ngắn gọn, không chào hỏi."""
 
 _CAPABILITY_GUIDES: dict[str, str] = {
     "web_readonly": (
@@ -116,6 +116,10 @@ def detect_capabilities(instruction: str) -> list[str]:
             "xdotool",
             "xvfb",
             "màn hình ảo",
+            "giao diện đồ họa",
+            "nhấp chuột",
+            "chụp màn hình",
+            "cửa sổ ứng dụng",
         )
     )
     if is_gui:

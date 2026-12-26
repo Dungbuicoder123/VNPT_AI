@@ -116,6 +116,34 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
                 raw = await ValidateOutputTool().execute(_LocalPythonEnvironment(), args)
                 self.assertIs(json.loads(raw)["ok"], ok)
 
+    async def test_inspect_image_redirects_pdf_to_read_pdf(self):
+        from team_harness.tools.media import InspectImageTool
+        with tempfile.TemporaryDirectory() as folder:
+            out = await InspectImageTool().execute(_LocalPythonEnvironment(), {"path": str(Path(folder) / "none.pdf")})
+            self.assertIn("PDF", out)  # reaches read_pdf (file-not-found message), not the base64 error
+            self.assertNotIn("base64", out)
+
+    async def test_inspect_image_batch_paths(self):
+        import base64
+        from team_harness.tools.media import InspectImageTool
+
+        # Minimal valid 1x1 PNG
+        png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        raw_png = base64.b64decode(png_b64)
+        with tempfile.TemporaryDirectory() as folder:
+            p1 = Path(folder) / "a.png"
+            p2 = Path(folder) / "b.png"
+            p1.write_bytes(raw_png)
+            p2.write_bytes(raw_png)
+            out = await InspectImageTool().execute(
+                _LocalPythonEnvironment(),
+                {"paths": [str(p1), str(p2)]},
+            )
+            text, urls = extract_image_envelope(out)
+            self.assertEqual(len(urls), 2)
+            self.assertIn("a.png", text)
+            self.assertIn("b.png", text)
+
     def test_default_tools_registered_on_team_agent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             agent = TeamAgent(logs_dir=Path(tmp))

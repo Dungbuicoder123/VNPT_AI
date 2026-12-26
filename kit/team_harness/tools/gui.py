@@ -458,7 +458,11 @@ class DesktopGUITool(BaseTool):
             return f"ERROR: Phản hồi không hợp lệ từ gui_desktop: {stdout[:500]}"
 
         if not data.get("ok"):
-            return f"ERROR: gui_desktop ({data.get('mode')}/{action}): {data.get('error')}"
+            err_text = str(data.get("error"))
+            hint = ""
+            if "unable to open X" in err_text or "X11" in err_text or "gui_token" in err_text:
+                hint = " (Task này KHÔNG có desktop GUI: đừng gọi lại gui_desktop, hãy dùng run_shell/web_request/read_pdf.)"
+            return f"ERROR: gui_desktop ({data.get('mode')}/{action}): {err_text}{hint}"
 
         action_res = data.get("action_result")
         http_failed = isinstance(action_res, dict) and int(action_res.get("http_status") or 200) >= 400

@@ -334,5 +334,88 @@ class TestRole1Harness(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, head)
 
 
+    async def test_empty_tool_call_loop_is_removed_from_history(self):
+        bad = [{"id": "c1", "type": "function", "function": {"name": "run_shell", "arguments": "{}"}}]
+        status = await self._simulate([
+            _make_response("1", "v-swift", tool_calls=bad, finish_reason="tool_calls"),
+            _make_response("2", "v-swift", tool_calls=bad, finish_reason="tool_calls"),
+            _make_response("3", "v-swift", tool_calls=bad, finish_reason="tool_calls"),
+            _make_response("4", "v-swift", "done"),
+        ])
+        self.assertEqual(status, "completed")
+        # Malformed `{}` calls must not accumulate in the history sent to the model.
+        last_msgs = self.client.calls[-1]["messages"]
+        self.assertEqual(sum(1 for m in last_msgs if m.get("tool_calls")), 0)
+        self.assertTrue(any("LỖI CÔNG CỤ" in str(m.get("content")) for m in last_msgs))
+        # After 2 consecutive failures the fast model is used (sticky), so call 4 targets v-flash.
+        self.assertIn("v-flash", self.client.calls[2]["model"])
+
+    async def test_length_truncation_resets_after_progress_and_allows_validation_retry(self):
+        from unittest.mock import patch
+
+        ok_call = [{"id": "c1", "type": "function", "function": {"name": "run_shell", "arguments": '{"command":"ls"}'}}]
+        with patch(
+            "team_harness.agent.ValidateOutputTool.execute",
+            side_effect=['{"ok":false,"issues":["missing"]}', '{"ok":true,"issues":[]}'],
+        ) as check:
+            status = await self._simulate(
+                [
+                    _make_response("1", "v-swift", "partial1", finish_reason="length"),
+                    _make_response("2", "v-swift", "partial2", finish_reason="length"),
+                    _make_response("3", "v-flash", tool_calls=ok_call, finish_reason="tool_calls"),
+                    _make_response("4", "v-swift", "done first"),
+                    _make_response("5", "v-swift", "fixed and done"),
+                ],
+                task="Ghi /app/output/answer.json.",
+            )
+            self.assertEqual(status, "completed")
+            self.assertEqual(check.await_count, 2)
+            # 2nd consecutive length truncation switches the 3rd call to v-flash.
+            self.assertIn("v-flash", self.client.calls[2]["model"])
+
+    async def test_gui_desktop_schema_filtered_for_non_gui_tasks(self):
+        await self._simulate([_make_response("1", "v-swift", "done")], task="Tính doanh số và ghi JSON.")
+        non_gui_names = {(t.get("function") or {}).get("name") for t in self.client.calls[0]["tools"]}
+        self.assertNotIn("gui_desktop", non_gui_names)
+
+        await self._simulate(
+            [_make_response("1", "v-swift", "done")],
+            task="Mở màn hình desktop ảo http://gui.local:8000 với /app/.gui_token.",
+        )
+        gui_names = {(t.get("function") or {}).get("name") for t in self.client.calls[0]["tools"]}
+        self.assertIn("gui_desktop", gui_names)
+
+    async def test_mid_task_timeout_recovers_with_fast_model(self):
+        status = await self._simulate(
+            [
+                TimeoutError("gateway stall"),
+                _make_response("2", "v-flash", "recovered"),
+            ],
+            budget=120,
+        )
+        self.assertEqual(status, "completed")
+        self.assertIn("v-flash", self.client.calls[-1]["model"])
+
+    def test_context_compaction_keeps_rulebook_intact_well_below_budget(self):
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "task"},
+        ]
+        rulebook = "RULE_" + ("A" * 3500) + "_END"
+        for i in range(6):
+            cid = f"c_{i}"
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": cid, "type": "function", "function": {"name": "read_pdf", "arguments": "{}"}}],
+                }
+            )
+            messages.append({"role": "tool", "tool_call_id": cid, "content": rulebook if i == 0 else f"ok {i}"})
+        compacted, changed = compact_messages(messages, context_limit=64_000, target_ratio=0.58)
+        self.assertFalse(changed)
+        self.assertEqual(compacted[3]["content"], rulebook)
+
+
 if __name__ == "__main__":
     unittest.main()

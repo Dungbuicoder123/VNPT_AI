@@ -18,7 +18,7 @@ from .config import HarnessConfig, ModelRegistry
 from .context_manager import compact_messages
 from .interfaces import PromptProvider, ToolRegistry
 from .llm_client import ContextOverflowError, VNPTLLMClient
-from .prompts import Track2PromptProvider
+from .prompts import Track2PromptProvider, detect_capabilities
 from .tools import WebRequestTool, default_tools, extract_image_envelope, has_web_write_intent
 from .tools.validator import ValidateOutputTool
 from .trajectory import TrajectoryRecorder
@@ -148,12 +148,14 @@ class TeamAgent(BaseAgent):
         expected = sorted(set(re.findall(
             r"/app/output/([\w./-]+\.\w+)\b", instruction
         )))
-        rejected = 0
+        consecutive_empty_or_truncated = 0
+        validation_rejects = 0
+        mid_task_timeout_recoveries = 0
         step_counter = 0
         plan_text = ""
         deadline_monotonic = start_time + cfg.task_time_budget_sec
 
-        # Phase 1: Fast initial planning with V Pro (reasoning_effort="low")
+        # Phase 1: Initial planning with V Pro
         if cfg.enable_initial_planning:
             step_counter += 1
             plan_messages = [
@@ -166,7 +168,7 @@ class TeamAgent(BaseAgent):
                     messages=plan_messages,
                     reasoning_effort=cfg.planner_reasoning_effort,
                     max_tokens=cfg.thinking_max_tokens,
-                    deadline_monotonic=min(deadline_monotonic, start_time + 45.0),
+                    deadline_monotonic=min(deadline_monotonic, start_time + 60.0),
                 )
                 plan_text = (plan_res.message.get("content") or "").strip()
                 recorder.record_step(
@@ -179,8 +181,10 @@ class TeamAgent(BaseAgent):
                     usage=plan_res.usage,
                 )
             except Exception as exc:
-                # Planning failure should not abort the task if executor can still run,
-                # except infra errors are logged and re-raised if fatal.
+                # Planning failure should not abort the task if executor can still run;
+                # let global task timer handle hard budget expiration cleanly.
+                if (time.monotonic() - start_time) >= cfg.task_time_budget_sec:
+                    raise
                 recorder.record_event(
                     step=step_counter,
                     event="plan_failed",
@@ -202,9 +206,15 @@ class TeamAgent(BaseAgent):
             {"role": "user", "content": user_prompt},
         ]
         tools_schema = self.tool_registry.schemas()
+        if self._uses_default_tools and "gui_desktop" not in detect_capabilities(instruction):
+            # Omit DesktopGUITool schema on non-GUI tasks to save ~400 tokens/step and prevent X11 errors.
+            tools_schema = [
+                s for s in tools_schema if (s.get("function") or {}).get("name") != "gui_desktop"
+            ]
         wrap_up_nudged = False
         consecutive_tool_arg_errors = 0
         next_override_alias: str | None = None
+        sticky_override_steps = 0
 
         for exec_iter in range(1, cfg.max_steps + 1):
             elapsed = time.monotonic() - start_time
@@ -242,6 +252,9 @@ class TeamAgent(BaseAgent):
                 )
 
             step_counter += 1
+            if next_override_alias is None and sticky_override_steps > 0:
+                next_override_alias = cfg.fast_alias
+                sticky_override_steps -= 1
             requested_alias = next_override_alias or cfg.executor_alias
             next_override_alias = None
             active_alias, _ = registry.resolve(requested_alias)
@@ -300,7 +313,8 @@ class TeamAgent(BaseAgent):
                     deadline_monotonic=deadline_monotonic,
                 )
             except (TimeoutError, asyncio.TimeoutError) as exc:
-                if (time.monotonic() - start_time) >= (cfg.task_time_budget_sec - 20.0):
+                elapsed_now = time.monotonic() - start_time
+                if elapsed_now >= (cfg.task_time_budget_sec - 20.0):
                     recorder.record_event(
                         step=step_counter,
                         event="time_budget_reached",
@@ -308,6 +322,22 @@ class TeamAgent(BaseAgent):
                     )
                     recorder.finalize("time_budget_reached")
                     return
+                if mid_task_timeout_recoveries < 1 and (cfg.task_time_budget_sec - elapsed_now) > 35.0:
+                    mid_task_timeout_recoveries += 1
+                    messages, _ = compact_messages(
+                        messages,
+                        context_limit=ctx_limit,
+                        target_ratio=0.40,
+                        tools=tools_schema,
+                        keep_recent_groups=3,
+                    )
+                    next_override_alias = cfg.fast_alias
+                    recorder.record_event(
+                        step=step_counter,
+                        event="llm_timeout_recovery",
+                        detail=f"LLM quá thời gian giữa chừng ({type(exc).__name__}); rút gọn ngữ cảnh và chuyển sang {next_override_alias}.",
+                    )
+                    continue
                 raise
 
             assistant_msg = res.message
@@ -327,12 +357,31 @@ class TeamAgent(BaseAgent):
                     usage=res.usage,
                 )
                 content = str(assistant_msg.get("content") or "").strip()
-                problem = ""
                 if not content or res.finish_reason not in ("stop", None):
                     # Never replay incomplete tool calls without matching replies.
                     messages.pop()
-                    problem = "Phản hồi rỗng hoặc bị ngắt. Hãy tiếp tục bằng bước ngắn hơn."
-                elif expected:
+                    consecutive_empty_or_truncated += 1
+                    if res.finish_reason == "length":
+                        problem = (
+                            "[LỖI CẮT NGẮN] Phản hồi trước bị cắt cụt do quá dài (`finish_reason=length`). "
+                            "Hãy chia nhỏ mỗi lệnh (< 40 dòng), ghi script từng phần bằng heredoc "
+                            "`cat >> /tmp/solve.py <<'EOF' ... EOF` rồi chạy `python3 /tmp/solve.py`."
+                        )
+                        if consecutive_empty_or_truncated >= 2:
+                            sticky_override_steps = 2
+                            next_override_alias = cfg.fast_alias
+                    else:
+                        problem = "Phản hồi rỗng hoặc bị ngắt. Hãy tiếp tục bằng bước ngắn hơn."
+                    recorder.record_event(step=step_counter, event="completion_rejected", detail=problem)
+                    if consecutive_empty_or_truncated >= 3:
+                        recorder.finalize("failed", summary=problem)
+                        return
+                    messages.append({"role": "user", "content": problem})
+                    continue
+
+                # Non-empty, normal-stop candidate completion: reset empty counter and validate outputs.
+                consecutive_empty_or_truncated = 0
+                if expected:
                     raw = await ValidateOutputTool().execute(
                         environment, {"expected_files": expected, "summary_only": True}
                     )
@@ -342,18 +391,18 @@ class TeamAgent(BaseAgent):
                         report = {}
                     if not isinstance(report, dict) or report.get("ok") is not True:
                         problem = "Hãy kiểm tra và sửa đầu ra. Kết quả kiểm tra: " + raw[:1500]
-
-                if problem:
-                    rejected += 1
-                    recorder.record_event(step=step_counter, event="completion_rejected", detail=problem)
-                    if rejected >= 3:
-                        recorder.finalize("failed", summary=problem)
-                        return
-                    messages.append({"role": "user", "content": problem})
-                    continue
+                        validation_rejects += 1
+                        recorder.record_event(step=step_counter, event="completion_rejected", detail=problem)
+                        if validation_rejects >= 3:
+                            recorder.finalize("failed", summary=problem)
+                            return
+                        messages.append({"role": "user", "content": problem})
+                        continue
                 recorder.finalize("completed", summary=content)
                 return
 
+            # Productive tool-call step: reset consecutive empty/truncated counter.
+            consecutive_empty_or_truncated = 0
             tool_results_log: list[dict[str, Any]] = []
             pending_image_urls: list[str] = []
             for call in tool_calls:
@@ -362,7 +411,30 @@ class TeamAgent(BaseAgent):
                 fn_name = fn.get("name", "")
                 raw_args = fn.get("arguments", "{}")
 
-                raw_output = await self.tool_registry.dispatch(environment, fn_name, raw_args)
+                rem_for_tool = deadline_monotonic - time.monotonic()
+                if rem_for_tool <= 5.0:
+                    recorder.record_event(
+                        step=step_counter,
+                        event="time_budget_reached",
+                        detail="Hết ngân sách thời gian trước khi thực thi công cụ.",
+                    )
+                    recorder.finalize("time_budget_reached")
+                    return
+                tool_timeout = max(5.0, min(180.0, rem_for_tool - 3.0))
+                try:
+                    raw_output = await asyncio.wait_for(
+                        self.tool_registry.dispatch(environment, fn_name, raw_args),
+                        timeout=tool_timeout,
+                    )
+                except (TimeoutError, asyncio.TimeoutError):
+                    if time.monotonic() >= deadline_monotonic:
+                        raise
+                    raw_output = (
+                        f"ERROR: Công cụ '{fn_name}' vượt quá giới hạn thời gian ({tool_timeout:.0f}s). "
+                        "Hãy rút gọn lệnh/phạm vi xử lý."
+                    )
+                except Exception as exc:
+                    raw_output = f"ERROR: Lỗi ngoài dự kiến khi chạy công cụ '{fn_name}': {type(exc).__name__}: {exc}"
                 output, image_urls = extract_image_envelope(raw_output)
                 if image_urls:
                     pending_image_urls.extend(image_urls)
@@ -399,18 +471,28 @@ class TeamAgent(BaseAgent):
             )
             if all_arg_errors:
                 consecutive_tool_arg_errors += 1
-                if consecutive_tool_arg_errors >= 2:
-                    next_override_alias = cfg.fast_alias
+                # Remove the malformed call (+ its error replies) so the model cannot imitate
+                # the empty `{}` pattern from its own history (seen: 34 consecutive empty calls).
+                n_bad = len(tool_results_log)
+                if (
+                    len(messages) >= n_bad + 1
+                    and messages[-(n_bad + 1)].get("role") == "assistant"
+                    and all(m.get("role") == "tool" for m in messages[-n_bad:])
+                ):
+                    del messages[-(n_bad + 1):]
                     messages.append(
                         {
                             "role": "user",
                             "content": (
-                                "[CẢNH BÁO VÒNG LẶP] Bạn vừa gọi công cụ bị thiếu tham số/lỗi JSON liên tiếp "
-                                "(thường do truyền script quá dài trong 1 lệnh). Hãy viết ngắn gọn hơn (< 50 dòng mỗi lệnh) "
-                                "hoặc ghi từng phần vào `/tmp/solve.py` rồi chạy `python3 /tmp/solve.py`."
+                                "[LỖI CÔNG CỤ] Lệnh trước bị cắt cụt nên thiếu tham số bắt buộc và không được thực thi. "
+                                "Hãy gọi lại với tham số ĐẦY ĐỦ, mỗi lệnh ngắn (< 40 dòng): ghi script theo từng phần "
+                                "bằng heredoc `cat >> /tmp/solve.py <<'EOF' ... EOF` rồi chạy `python3 /tmp/solve.py`."
                             ),
                         }
                     )
+                if consecutive_tool_arg_errors >= 2:
+                    sticky_override_steps = 2
+                    next_override_alias = cfg.fast_alias
                     recorder.record_event(
                         step=step_counter,
                         event="tool_arg_loop_breaker",

@@ -168,6 +168,17 @@ python -m unittest discover -s kit/team_harness/tests -v
 
 ## 6. Nhật ký tiến độ (Changelog – Cập nhật sau mỗi commit)
 
+### `[2026-12-26] v0.7.0 – Tiếp thu nâng cấp `D:\code\test` & vá triệt để các điểm yếu còn lại`
+- **Tiếp thu từ `D:\code\test`:**
+  - Bọc toàn bộ lượt chạy trong `asyncio.timeout(cfg.task_time_budget_sec)` và luôn `finalize` (`time_budget_reached` / `cancelled` / `failed`) để triệt tiêu `AgentTimeoutError` (600s).
+  - Tự động đối chiếu các tệp `/app/output/...` bằng `ValidateOutputTool(summary_only=True)` trước khi cho phép chốt bài (kiểm tra tồn tại, không rỗng, hợp lệ JSON/CSV/XLSX/TXT).
+  - Bổ sung vòng bảo vệ `compact_messages` và nhánh dự phòng `ContextOverflowError` khi ước lượng cục bộ thấp hơn thực tế; sửa `llm_client._call_timeout()` và bọc `_invoke()` cho nhánh retry `finish_reason="length"`.
+- **Vá triệt để các lỗi & điểm yếu còn lại:**
+  - `agent.py`: tách và reset bộ đếm lỗi rỗng/cắt ngắn (`consecutive_empty_or_truncated`) khỏi `validation_rejects` (tránh 2–3 lần cắt ngắn làm abort oan toàn bộ task hoặc chặn sửa đầu ra); xóa hẳn lượt gọi tool rỗng `{}` khỏi lịch sử và ghim chuyển `v-flash` 2 bước để phá vòng lặp; lọc bỏ schema `gui_desktop` trên các task không có GUI; bọc `asyncio.wait_for` + `try/except` cho `tool_registry.dispatch` và tự phục hồi 1 lần khi gặp `TimeoutError` giữa chừng.
+  - `context_manager.py` & `config.py`: nâng `context_compact_ratio=0.58`, chỉ cắt gọn kết quả tool cũ khi thực sự chạm ≥ 80% ngân sách (giữ nguyên toàn bộ PDF quy chế thay vì cắt sớm sau 3 lượt như ở `b0006`), nâng `planner_reasoning_effort="medium"` (kèm deadline 60s).
+  - `llm_client.py`: mở rộng fallback sang đủ cả 3 model (`v-swift`, `v-flash`, `v-pro`).
+  - `tools/media.py` & `tools/gui.py` & `prompts.py`: `inspect_image` hỗ trợ đọc gộp tối đa 4 ảnh qua `paths` và tự chuyển `.pdf` sang `read_pdf(render_images=true)`; `read_pdf` nhắc rõ các trang ảnh còn lại; `gui_desktop` gợi ý rõ khi container không có GUI; củng cố nhắc đối soát cuối cùng và chunking heredoc `< 40` dòng.
+
 ### `[2026-12-26] v0.6.0 – Tối ưu lớn dựa trên phân tích 100 lượt b0006 (43,3 điểm → hướng tới b0007)`
 - **Phân tích nguyên nhân mất điểm ở `b0006` (51/100 task chưa kịp hoàn tất):**
   1. `ReadPDFTool` cắt `stdout` ở 120K ký tự làm vỡ JSON của mọi PDF bản scan → model Vision không bao giờ nhận được ảnh PDF (hỏng ~15–20 task `d1/d3/d5/d6`).

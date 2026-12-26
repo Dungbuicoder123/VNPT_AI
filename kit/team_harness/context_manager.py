@@ -98,16 +98,17 @@ def _compact_messages(
             pre_trimmed = True
 
     # 2) Proactively trim bulky tool outputs older than the 3 most recent turn groups
-    #    even below `budget`, preventing 40K+ prompt growth and 429 TPM rate limits.
+    #    ONLY when approaching budget (>= 80% of budget), so early PDF rulebooks and tables
+    #    stay intact during normal execution while preventing 429 TPM bursts near the limit.
     groups_pre = _group_turns(working)
-    if len(groups_pre) > 5:
+    if len(groups_pre) > 5 and estimate_messages_tokens(working, tools) > int(budget * 0.80):
         for g in groups_pre[2:-3]:
             for m in g:
-                if m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > 2400:
+                if m.get("role") == "tool" and isinstance(m.get("content"), str) and len(m["content"]) > 4500:
                     m["content"] = (
-                        m["content"][:1200]
+                        m["content"][:2500]
                         + "\n...[đã rút gọn kết quả công cụ cũ để tiết kiệm token]...\n"
-                        + m["content"][-600:]
+                        + m["content"][-1000:]
                     )
                     pre_trimmed = True
     if pre_trimmed:

@@ -181,7 +181,7 @@ class VNPTLLMClient:
         reasoning_effort: str | None = None,
         max_tokens: int | None = None,
         response_format: dict[str, Any] | None = None,
-        fallback_aliases: tuple[str, ...] = ("v-swift", "v-flash"),
+        fallback_aliases: tuple[str, ...] = ("v-swift", "v-flash", "v-pro"),
         deadline_monotonic: float | None = None,
     ) -> LLMResult:
         """Send a chat completion request with deadline-aware timeout, smart recovery, and fallback."""
@@ -222,7 +222,7 @@ class VNPTLLMClient:
             # bounded strictly by `deadline_monotonic` so Harbor never hard-kills mid-retry.
             is_rate_limit = type(exc).__name__ == "RateLimitError" or "429" in str(exc)
             is_timeout = isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in type(exc).__name__.lower()
-            backoff_schedule = (5.0, 12.0, 22.0, 35.0) if is_rate_limit else ((1.0, 3.0) if is_timeout else (2.0, 6.0))
+            backoff_schedule = (5.0, 12.0, 22.0, 35.0) if is_rate_limit else ((1.0, 3.0, 5.0) if is_timeout else (2.0, 6.0, 10.0))
             candidates = [alias, *[fb for fb in fallback_aliases if self.registry.resolve(fb)[0] != alias]]
             if is_timeout and len(candidates) > 1:
                 # Rotate away from the stalled model first on timeout

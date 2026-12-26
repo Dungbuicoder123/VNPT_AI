@@ -203,7 +203,7 @@ class ReadPDFTool(BaseTool):
             },
             "render_images": {
                 "type": "boolean",
-                "description": "True để xuất ảnh trang PDF (tối đa 5 trang/lần) gửi cho model vision.",
+                "description": "True để xuất ảnh trang PDF (tối đa 4 trang/lần) gửi cho model vision.",
             },
             "max_dim": {
                 "type": "integer",
@@ -256,7 +256,19 @@ class ReadPDFTool(BaseTool):
             text = text[: self.max_output_chars] + "\n...[đã cắt bớt nội dung PDF]..."
 
         if image_urls:
-            summary = f"{header}\n{text}" if text else f"{header}\nĐã trích xuất {len(image_urls)} trang ảnh để quan sát trực tiếp."
+            page_start = max(1, int(args.get("page_start") or 1))
+            rendered_end = page_start + len(image_urls) - 1
+            more_note = ""
+            if isinstance(total_pages, int) and total_pages > rendered_end:
+                more_note = (
+                    f"\n(Còn trang {rendered_end + 1}..{total_pages} chưa render ảnh; "
+                    f"gọi lại read_pdf(path={path!r}, page_start={rendered_end + 1}, render_images=true) nếu cần xem tiếp.)"
+                )
+            summary = (
+                f"{header}\n{text}{more_note}"
+                if text
+                else f"{header}\nĐã trích xuất {len(image_urls)} trang ảnh ({page_start}..{rendered_end}) để quan sát trực tiếp.{more_note}"
+            )
             return make_image_envelope(summary, image_urls)
         return f"{header}\n{text}" if text else f"{header}\n(Không trích xuất được văn bản từ PDF.)"
 
@@ -266,15 +278,21 @@ class InspectImageTool(BaseTool):
 
     name = "inspect_image"
     description = (
-        "Đọc và nén ảnh trong container (.png, .jpg, .webp, ...) xuống kích thước tối ưu "
-        "rồi gửi trực tiếp cho model ở dạng image_url để đọc hóa đơn, lịch biểu, sơ đồ."
+        "Đọc và nén 1 hoặc nhiều ảnh (tối đa 4 ảnh qua 'paths') trong container (.png, .jpg, .webp, ...) "
+        "xuống kích thước tối ưu rồi gửi trực tiếp cho model ở dạng image_url để đọc hóa đơn, lịch biểu, sơ đồ. "
+        "Nếu truyền tệp .pdf sẽ tự động chuyển sang read_pdf(render_images=true)."
     )
     parameters = {
         "type": "object",
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Đường dẫn tệp ảnh trong container (ví dụ: /app/files/hoa_don.png).",
+                "description": "Đường dẫn 1 tệp ảnh trong container (ví dụ: /app/files/hoa_don.png).",
+            },
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Danh sách tối đa 4 đường dẫn ảnh cần xem cùng lúc để tiết kiệm số bước (tùy chọn thay cho 'path').",
             },
             "max_dim": {
                 "type": "integer",
@@ -285,20 +303,24 @@ class InspectImageTool(BaseTool):
                 "description": "Chất lượng JPEG (40-95, mặc định 80).",
             },
         },
-        "required": ["path"],
+        "required": [],
     }
 
-    async def execute(self, environment: Any, args: dict[str, Any]) -> str:
-        path = args.get("path")
-        if not isinstance(path, str) or not path.strip():
-            return "ERROR: Tham số 'path' phải là chuỗi không rỗng."
+    async def _inspect_single(self, environment: Any, path: str, max_dim: Any, quality: Any) -> tuple[str, list[str]]:
         if is_forbidden_path(path):
-            return "ERROR: Yêu cầu bị từ chối vì vi phạm quy định (không được truy cập /tests)."
+            return "ERROR: Yêu cầu bị từ chối vì vi phạm quy định (không được truy cập /tests).", []
+        if path.lower().endswith(".pdf"):
+            raw = await ReadPDFTool().execute(
+                environment,
+                {"path": path, "render_images": True, "max_dim": max_dim},
+            )
+            from .common import extract_image_envelope
+            return extract_image_envelope(raw)
 
         payload = {
-            "path": path.strip(),
-            "max_dim": args.get("max_dim", 1280),
-            "quality": args.get("quality", 80),
+            "path": path,
+            "max_dim": max_dim,
+            "quality": quality,
         }
         rc, stdout, stderr = await run_container_python(
             environment,
@@ -308,21 +330,50 @@ class InspectImageTool(BaseTool):
             max_output_chars=2_000_000,
         )
         if not stdout:
-            return f"ERROR: Không thể đọc ảnh (exit_code={rc}): {stderr}"
+            return f"ERROR: Không thể đọc ảnh {path} (exit_code={rc}): {stderr}", []
         try:
             import json
             data = json.loads(stdout)
         except Exception:
-            return f"ERROR: Phản hồi không hợp lệ khi đọc ảnh: {stdout[:500]}"
+            return f"ERROR: Phản hồi không hợp lệ khi đọc ảnh {path}: {stdout[:500]}", []
 
         if data.get("error"):
-            return f"ERROR: {data['error']}"
+            return f"ERROR: {data['error']}", []
         data_url = data.get("data_url")
         if not isinstance(data_url, str) or not data_url.startswith("data:image/"):
-            return "ERROR: Không tạo được dữ liệu ảnh base64 hợp lệ."
+            return f"ERROR: Không tạo được dữ liệu ảnh base64 hợp lệ cho {path}.", []
 
         summary = (
             f"Đã nạp ảnh {data.get('path')} "
             f"(gốc: {data.get('orig_size')}, gửi: {data.get('sent_size')}, {data.get('bytes')} bytes)."
         )
-        return make_image_envelope(summary, [data_url])
+        return summary, [data_url]
+
+    async def execute(self, environment: Any, args: dict[str, Any]) -> str:
+        raw_paths = args.get("paths")
+        single_path = args.get("path")
+        target_paths: list[str] = []
+        if isinstance(raw_paths, list) and raw_paths:
+            for item in raw_paths[:4]:
+                if isinstance(item, str) and item.strip():
+                    target_paths.append(item.strip())
+        elif isinstance(single_path, str) and single_path.strip():
+            target_paths.append(single_path.strip())
+
+        if not target_paths:
+            return "ERROR: Cần truyền tham số 'path' (chuỗi) hoặc 'paths' (danh sách đường dẫn ảnh không rỗng)."
+
+        max_dim = args.get("max_dim", 1280)
+        quality = args.get("quality", 80)
+        summaries: list[str] = []
+        all_urls: list[str] = []
+        for p in target_paths:
+            summary, urls = await self._inspect_single(environment, p, max_dim, quality)
+            summaries.append(summary)
+            all_urls.extend(urls)
+        if isinstance(raw_paths, list) and len(raw_paths) > 4:
+            summaries.append(f"(Chỉ nạp tối đa 4 ảnh/lần; còn {len(raw_paths) - 4} ảnh chưa đọc.)")
+        joined = "\n".join(summaries)
+        if all_urls:
+            return make_image_envelope(joined, all_urls)
+        return joined
