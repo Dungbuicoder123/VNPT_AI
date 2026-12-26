@@ -62,7 +62,7 @@ def _group_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return groups
 
 
-def compact_messages(
+def _compact_messages(
     messages: list[dict[str, Any]],
     *,
     context_limit: int,
@@ -169,3 +169,28 @@ def compact_messages(
     ]
     result = [m for g in head for m in g] + marker + [m for g in (middle + tail) for m in g]
     return result, True
+def compact_messages(
+    messages: list[dict[str, Any]],
+    *,
+    context_limit: int,
+    target_ratio: float = 0.72,
+    tools: list[dict[str, Any]] | None = None,
+    keep_recent_groups: int = 4,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Recheck the final estimate, preserving instructions and atomic tool turns."""
+    result, changed = _compact_messages(
+        messages, context_limit=context_limit, target_ratio=target_ratio,
+        tools=tools, keep_recent_groups=keep_recent_groups,
+    )
+    budget = int(context_limit * target_ratio)
+    if estimate_messages_tokens(result, tools) <= budget:
+        return result, changed
+    groups = _group_turns(result)
+    while len(groups) > 2:
+        groups.pop(2)
+        result = [msg for group in groups for msg in group]
+        if estimate_messages_tokens(result, tools) <= budget:
+            return result, True
+    if estimate_messages_tokens(result, tools) >= context_limit:
+        raise ValueError("System prompt, task and tools exceed context limit")
+    return result, changed or len(result) < len(messages)

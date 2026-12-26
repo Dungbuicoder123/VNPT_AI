@@ -41,7 +41,7 @@ for entry in all_entries:
 
 for exp in expected_files:
     target = output_dir / exp
-    if not target.exists():
+    if not target.exists() or (PAYLOAD.get("summary_only") and not target.is_file()):
         issues.append(f"Thiếu tệp/thư mục đầu ra bắt buộc: {exp}")
 
 if not file_entries and not expected_files:
@@ -159,6 +159,8 @@ for p in file_entries:
     rel = p.relative_to(output_dir).as_posix()
     ext = p.suffix.lower()
     try:
+        if PAYLOAD.get("summary_only") and rel in expected_files and not p.stat().st_size:
+            issues.append(f"{rel}: tệp rỗng.")
         if ext == ".json":
             _check_json(p, rel)
         elif ext == ".csv":
@@ -172,6 +174,10 @@ for p in file_entries:
     except Exception as exc:
         issues.append(f"{rel}: lỗi kiểm tra ({type(exc).__name__}: {exc})")
 
+if PAYLOAD.get("summary_only"):
+    checked = []
+    warnings = []
+    issues = [i[:400] for i in issues[:5]]
 print(json.dumps({
     "ok": len(issues) == 0,
     "issues": issues,
@@ -229,6 +235,7 @@ class ValidateOutputTool(BaseTool):
             "output_dir": output_dir,
             "source_dir": source_dir,
             "expected_files": expected_files,
+            "summary_only": bool(args.get("summary_only")),
         }
         rc, stdout, stderr = await run_container_python(
             environment,

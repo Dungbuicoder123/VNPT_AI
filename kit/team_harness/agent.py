@@ -7,6 +7,8 @@ Run with:
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,7 @@ from .interfaces import PromptProvider, ToolRegistry
 from .llm_client import ContextOverflowError, VNPTLLMClient
 from .prompts import Track2PromptProvider
 from .tools import WebRequestTool, default_tools, extract_image_envelope, has_web_write_intent
+from .tools.validator import ValidateOutputTool
 from .trajectory import TrajectoryRecorder
 
 try:
@@ -112,7 +115,6 @@ class TeamAgent(BaseAgent):
         base_url = getattr(conn, "resolved_base_url", "") or ""
         fallback_model = getattr(conn, "model_id", None)
 
-        registry = ModelRegistry.from_env(fallback_model_id=fallback_model)
         recorder = TrajectoryRecorder(
             logs_dir=Path(self.logs_dir),
             harness_version=__version__,
@@ -120,14 +122,33 @@ class TeamAgent(BaseAgent):
             max_field_chars=cfg.max_trajectory_field_chars,
         )
 
-        llm = VNPTLLMClient(
-            base_url=base_url,
-            api_key=api_key,
-            registry=registry,
-            config=cfg,
-            client=self._llm_client_override,
-        )
+        timer = asyncio.timeout(cfg.task_time_budget_sec)
+        try:
+            async with timer:
+                registry = ModelRegistry.from_env(fallback_model_id=fallback_model)
+                llm = VNPTLLMClient(
+                    base_url=base_url, api_key=api_key, registry=registry,
+                    config=cfg, client=self._llm_client_override,
+                )
+                await self._execute(instruction, environment, recorder, registry, llm, start_time)
+        except asyncio.CancelledError:
+            recorder.finalize("cancelled")
+            raise
+        except Exception as exc:
+            if isinstance(exc, TimeoutError) and timer.expired():
+                recorder.finalize("time_budget_reached")
+                return
+            recorder.finalize("failed", summary=f"{type(exc).__name__}: {exc}")
+            raise
 
+    async def _execute(self, instruction: str, environment: Any, recorder: TrajectoryRecorder,
+                       registry: ModelRegistry, llm: VNPTLLMClient, start_time: float) -> None:
+        cfg = self.harness_config
+        # Only infer concrete paths, leaving GUI-only tasks alone.
+        expected = sorted(set(re.findall(
+            r"/app/output/([\w./-]+\.\w+)\b", instruction
+        )))
+        rejected = 0
         step_counter = 0
         plan_text = ""
         deadline_monotonic = start_time + cfg.task_time_budget_sec
@@ -247,6 +268,7 @@ class TeamAgent(BaseAgent):
                     deadline_monotonic=deadline_monotonic,
                 )
             except ContextOverflowError:
+                previous = messages
                 messages, _ = compact_messages(
                     messages,
                     context_limit=ctx_limit,
@@ -254,6 +276,17 @@ class TeamAgent(BaseAgent):
                     tools=tools_schema,
                     keep_recent_groups=2,
                 )
+                if messages == previous:
+                    # The local estimate may be lower than the provider's count.
+                    if len(messages) <= 2:
+                        raise
+                    end = 3
+                    while end < len(messages) and messages[end]["role"] == "tool":
+                        end += 1
+                    messages = messages[:2] + messages[end:] + [{
+                        "role": "user",
+                        "content": "Đã bỏ một lượt cũ. Kiểm tra trạng thái trước khi lặp thao tác ghi.",
+                    }]
                 recorder.record_event(
                     step=step_counter,
                     event="context_overflow_retry",
@@ -283,7 +316,7 @@ class TeamAgent(BaseAgent):
             messages.append(history_msg)
 
             tool_calls = assistant_msg.get("tool_calls") or []
-            if not tool_calls:
+            if not tool_calls or res.finish_reason == "length":
                 recorder.record_step(
                     step=step_counter,
                     phase="execute",
@@ -293,7 +326,32 @@ class TeamAgent(BaseAgent):
                     message=assistant_msg,
                     usage=res.usage,
                 )
-                recorder.finalize("completed", summary=str(assistant_msg.get("content") or ""))
+                content = str(assistant_msg.get("content") or "").strip()
+                problem = ""
+                if not content or res.finish_reason not in ("stop", None):
+                    # Never replay incomplete tool calls without matching replies.
+                    messages.pop()
+                    problem = "Phản hồi rỗng hoặc bị ngắt. Hãy tiếp tục bằng bước ngắn hơn."
+                elif expected:
+                    raw = await ValidateOutputTool().execute(
+                        environment, {"expected_files": expected, "summary_only": True}
+                    )
+                    try:
+                        report = json.loads(raw)
+                    except ValueError:
+                        report = {}
+                    if not isinstance(report, dict) or report.get("ok") is not True:
+                        problem = "Hãy kiểm tra và sửa đầu ra. Kết quả kiểm tra: " + raw[:1500]
+
+                if problem:
+                    rejected += 1
+                    recorder.record_event(step=step_counter, event="completion_rejected", detail=problem)
+                    if rejected >= 3:
+                        recorder.finalize("failed", summary=problem)
+                        return
+                    messages.append({"role": "user", "content": problem})
+                    continue
+                recorder.finalize("completed", summary=content)
                 return
 
             tool_results_log: list[dict[str, Any]] = []

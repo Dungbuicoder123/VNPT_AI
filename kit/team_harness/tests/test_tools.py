@@ -105,6 +105,17 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
         else:
             os.environ["VNPTAI_MODELS"] = self._old_models
 
+    async def test_output_summary(self):
+        from team_harness.tools.validator import ValidateOutputTool
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "answer.json"
+            args = {"output_dir": folder, "expected_files": [target.name], "summary_only": True}
+            for data, ok in [(None, False), ("", False), ("{", False), ('{"a":1}', True)]:
+                if data is not None:
+                    target.write_text(data)
+                raw = await ValidateOutputTool().execute(_LocalPythonEnvironment(), args)
+                self.assertIs(json.loads(raw)["ok"], ok)
+
     def test_default_tools_registered_on_team_agent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             agent = TeamAgent(logs_dir=Path(tmp))

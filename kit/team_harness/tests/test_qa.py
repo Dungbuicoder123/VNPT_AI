@@ -289,7 +289,10 @@ class TestRole4QAAndSubmission(unittest.IsolatedAsyncioTestCase):
                 model_id="vnptai-hackathon-2026/v-swift",
             )
             agent = TeamAgent(logs_dir=Path(tmp), model_connection=conn, llm_client_override=fake_client)
-            await agent.run(d1_inst, env, context=None)
+            from unittest.mock import patch
+            with patch("team_harness.agent.ValidateOutputTool.execute", return_value='{"ok":true}') as validate:
+                await agent.run(d1_inst, env, context=None)
+                validate.assert_awaited_once()
 
             # Container must NEVER execute the blocked POST call
             self.assertEqual(env.commands, [])

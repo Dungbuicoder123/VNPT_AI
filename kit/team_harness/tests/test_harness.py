@@ -275,5 +275,64 @@ class TestRole1Harness(unittest.IsolatedAsyncioTestCase):
             self.assertIn("ls /app/files", env.commands)
 
 
+    async def _simulate(self, replies, task="test", budget=60):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.log_path = Path(folder.name) / "trajectory.json"
+        self.client = _FakeOpenAIClient(replies)
+        agent = TeamAgent(
+            logs_dir=Path(folder.name),
+            harness_config=HarnessConfig(enable_initial_planning=False, task_time_budget_sec=budget),
+            model_connection=SimpleNamespace(resolved_base_url="https://example.invalid",
+                                             api_key="fake", model_id="vnptai-hackathon-2026/v-swift"),
+            llm_client_override=self.client,
+        )
+        await agent.run(task, _FakeEnvironment(), None)
+        return json.loads(self.log_path.read_text())["status"]
+
+    async def test_truncated_and_empty_retry(self):
+        status = await self._simulate([
+            _make_response("1", "v-swift", "partial", finish_reason="length"),
+            _make_response("2", "v-swift", "  "),
+            _make_response("3", "v-swift", "done"),
+        ])
+        self.assertEqual(status, "completed")
+        self.assertEqual(len(self.client.calls), 3)
+
+    async def test_empty_limit(self):
+        self.assertEqual(await self._simulate([_make_response("1", "v-swift")] * 3), "failed")
+
+    async def test_error_finalized(self):
+        with self.assertRaises(ValueError):
+            await self._simulate([ValueError("bad request")], budget=10)
+        self.assertEqual(json.loads(self.log_path.read_text())["status"], "failed")
+
+    async def test_output_rechecked(self):
+        from unittest.mock import patch
+        with patch("team_harness.agent.ValidateOutputTool.execute",
+                   side_effect=['{"ok":false}', '{"ok":true}']) as check:
+            status = await self._simulate([_make_response("1", "v-swift", "done")] * 2,
+                                          "Ghi /app/output/a.csv và `/app/output/b.json`.")
+            self.assertEqual(status, "completed")
+            self.assertEqual(check.await_count, 2)
+            self.assertEqual(check.await_args.args[1]["expected_files"], ["a.csv", "b.json"])
+
+    async def test_deadline_prevents_request(self):
+        client = _FakeOpenAIClient([])
+        llm = VNPTLLMClient(base_url="https://example.invalid", api_key="fake",
+                            registry=ModelRegistry.from_env(), config=HarnessConfig(), client=client)
+        with self.assertRaises(TimeoutError):
+            await llm.complete(preferred_alias="v-swift", messages=[{"role":"user","content":"x"}],
+                               deadline_monotonic=0)
+        self.assertFalse(client.calls)
+
+    def test_short_history_large_image(self):
+        head = [{"role":"system","content":"s"}, {"role":"user","content":"u"}]
+        result, changed = compact_messages(head + [{"role":"user","content":[{"type":"image_url"}]}],
+                                           context_limit=1000)
+        self.assertTrue(changed)
+        self.assertEqual(result, head)
+
+
 if __name__ == "__main__":
     unittest.main()

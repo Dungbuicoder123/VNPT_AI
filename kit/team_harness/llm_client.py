@@ -201,12 +201,15 @@ class VNPTLLMClient:
             if deadline_monotonic is None:
                 return base
             rem = deadline_monotonic - time.monotonic()
-            return max(5.0, min(base, rem - 2.0))
+            if rem <= 2.0:
+                raise TimeoutError("LLM deadline reached")
+            return min(base, rem - 2.0)
 
         async def _invoke(req_kwargs: dict[str, Any]) -> Any:
+            timeout = _call_timeout()
             return await asyncio.wait_for(
                 self._client.chat.completions.create(**req_kwargs),
-                timeout=_call_timeout(),
+                timeout=timeout,
             )
 
         try:
@@ -284,7 +287,7 @@ class VNPTLLMClient:
                 max_tokens=max_tokens or self.config.default_max_tokens,
                 response_format=response_format,
             )
-            response = await self._client.chat.completions.create(**retry_kwargs)
+            response = await _invoke(retry_kwargs)
             choice = response.choices[0]
             msg_dict = _extract_message_dict(choice.message)
             finish_reason = getattr(choice, "finish_reason", None)
