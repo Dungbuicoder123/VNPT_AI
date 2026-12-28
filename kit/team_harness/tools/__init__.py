@@ -6,6 +6,7 @@ from .common import extract_image_envelope
 from .data import InspectExcelTool, VietnameseEncodingTool
 from .gui import DesktopGUITool
 from .media import InspectImageTool, ReadPDFTool
+from .schedule import ScheduleTool
 from .validator import ValidateOutputTool
 from .web import WebRequestTool, has_web_write_intent
 
@@ -25,6 +26,7 @@ def default_tools(
         VietnameseEncodingTool(max_output_chars=max_output_chars),
         ValidateOutputTool(max_output_chars=max_output_chars),
         DesktopGUITool(),
+        ScheduleTool(),
     ]
 
 

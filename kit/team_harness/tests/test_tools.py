@@ -105,6 +105,63 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
         else:
             os.environ["VNPTAI_MODELS"] = self._old_models
 
+    def test_ranked_matching(self):
+        from team_harness.tools.schedule import optimize
+        day = "2026-02-01"
+        a = [day, "08:00-09:00", 1]
+        b = [day, "09:00-10:00", 2]
+        c = [day, "10:00-11:00", 3]
+        result = optimize({"A": [a,b,c], "B": [a]}, 2, 1)
+        self.assertEqual(result["rank_sum"], 4)
+        self.assertEqual(result["assignments"]["A"], day+" "+c[1])
+        self.assertIsNone(optimize({"B":[a],"A":[a]},1,0)["assignments"]["B"])
+        self.assertIsNone(optimize({"A":[c],"B":[a]},1,0)["assignments"]["A"])
+
+    async def test_example_contracts(self):
+        from team_harness.tools.validator import ValidateOutputTool
+        from team_harness.prompts import workflow
+        import re
+        for file in sorted((KIT_DIR/"tasks/examples").glob("*/instruction.md")):
+            task = file.read_text(encoding="utf8")
+            self.assertTrue(workflow(task))
+            source = file.parent/"environment/files"
+            with self.subTest(task=file.parent.name), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                names = re.findall(r"/app/output/([\w.-]+)", task)
+                args = dict(source_dir=str(source), output_dir=folder, expected_files=names,
+                            instruction=task, summary_only=True)
+                for ok in (True, False):
+                    answer = {}
+                    if "q1" in task:
+                        answer = dict(q1="X", q2=1, q3=[] if ok else 1, q4=2)
+                    elif "lookup table" in task:
+                        try:
+                            import openpyxl
+                        except ImportError:
+                            continue
+                        book = openpyxl.load_workbook(source/names[0])
+                        book.active["D5" if ok else "C5"] = "example"
+                        book.save(root/names[0])
+                    elif "dong_loai" in task:
+                        header = (source/"mau_nhap.csv").read_text().splitlines()[0]
+                        (root/"data_import.csv").write_text(header if ok else "invalid")
+                        answer = {"dong_loai":[]}
+                    elif "tong_so_luong" in task:
+                        (root/names[0]).write_text("truong,gia_tri\ntong_tien,1\nngay,01/01/2026\ntong_so_luong,1"
+                                                    + ("" if ok else "\nngay,01/01/2026"))
+                    elif "da_xep" in task:
+                        answer = {"da_xep":["A","B"],"chua_xep":[]}
+                        slots = [dict(ma_uv=k,ngay="2026-01-01",gio=t) for k,t in
+                                 zip("AB",["08:00-09:00","10:00-11:00" if ok else "08:00-09:00"])]
+                        (root/"lich_phong_van.json").write_text(json.dumps(slots))
+                    else:
+                        answer = {k:dict(status="DONE",reason_code=None if ok else "error")
+                                  for k in re.findall(r"YC-\d+",task)}
+                    if "answer.json" in names:
+                        (root/"answer.json").write_text(json.dumps(answer))
+                    raw = await ValidateOutputTool().execute(_LocalPythonEnvironment(),args)
+                    self.assertEqual(json.loads(raw)["ok"],ok,raw)
+
     async def test_output_summary(self):
         from team_harness.tools.validator import ValidateOutputTool
         with tempfile.TemporaryDirectory() as folder:
@@ -115,34 +172,6 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
                     target.write_text(data)
                 raw = await ValidateOutputTool().execute(_LocalPythonEnvironment(), args)
                 self.assertIs(json.loads(raw)["ok"], ok)
-
-    async def test_inspect_image_redirects_pdf_to_read_pdf(self):
-        from team_harness.tools.media import InspectImageTool
-        with tempfile.TemporaryDirectory() as folder:
-            out = await InspectImageTool().execute(_LocalPythonEnvironment(), {"path": str(Path(folder) / "none.pdf")})
-            self.assertIn("PDF", out)  # reaches read_pdf (file-not-found message), not the base64 error
-            self.assertNotIn("base64", out)
-
-    async def test_inspect_image_batch_paths(self):
-        import base64
-        from team_harness.tools.media import InspectImageTool
-
-        # Minimal valid 1x1 PNG
-        png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        raw_png = base64.b64decode(png_b64)
-        with tempfile.TemporaryDirectory() as folder:
-            p1 = Path(folder) / "a.png"
-            p2 = Path(folder) / "b.png"
-            p1.write_bytes(raw_png)
-            p2.write_bytes(raw_png)
-            out = await InspectImageTool().execute(
-                _LocalPythonEnvironment(),
-                {"paths": [str(p1), str(p2)]},
-            )
-            text, urls = extract_image_envelope(out)
-            self.assertEqual(len(urls), 2)
-            self.assertIn("a.png", text)
-            self.assertIn("b.png", text)
 
     def test_default_tools_registered_on_team_agent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,6 +188,7 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
                     "convert_vietnamese_encoding",
                     "validate_output",
                     "gui_desktop",
+                    "optimize_schedule",
                 },
             )
 

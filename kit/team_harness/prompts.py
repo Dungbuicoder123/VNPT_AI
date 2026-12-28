@@ -38,7 +38,7 @@ Bộ công cụ hiện có:
 - `run_shell`: chạy lệnh bash và script Python trong container (dùng để kiểm kê tệp, tính toán, kiểm chứng và ghi kết quả).
 - `web_request`: gửi HTTP tới web nội bộ (`http://shop.local:8080`, `http://erp.local:8080`, `http://mail.local:8080`...), tự đính kèm cookie `/app/.session` và rút gọn HTML. Mặc định chặn ghi khi đề chỉ tra cứu; khi được phép ghi phải truyền `allow_write=true`.
 - `read_pdf`: đọc văn bản PDF (tự xuất ảnh gửi trực tiếp nếu PDF là bản scan/ảnh; hỗ trợ `render_images=true` để xem dấu đỏ/chữ ký/bảng ảnh).
-- `inspect_image`: nén và xem 1 hoặc nhiều ảnh cùng lúc (`paths`, tối đa 4 ảnh/lần) trực tiếp bằng thị giác (tự chuyển sang `read_pdf` nếu truyền `.pdf`).
+- `inspect_image`: nén và xem ảnh (`.png`, `.jpg`...) trực tiếp bằng thị giác.
 - `inspect_excel`: xem tên sheet, kích thước và mẫu dữ liệu `.xlsx`/`.xls`/`.csv`.
 - `convert_vietnamese_encoding`: giải mã tệp/chuỗi bảng mã cũ (`tcvn3`, `vni`, `viscii`, `viqr`, `windows-1258`) sang UTF-8.
 - `gui_desktop`: thao tác trực tiếp trên màn hình desktop ảo (tự hỗ trợ cả `http://gui.local:8000` kèm `/app/.gui_token` lẫn X11 `DISPLAY=:99` với `xdotool`), tự vẽ lưới tọa độ 100px, hỗ trợ phóng to vùng (`crop`), `click`/`double_click`/`drag`/`type`/`key`/`scroll`/`wait` và tự chụp lại màn hình sau thao tác.
@@ -46,10 +46,10 @@ Bộ công cụ hiện có:
 
 Quy trình thực thi 5 bước bắt buộc:
 1. Khám phá gọn & Đọc đủ quy chế: gom lệnh khám phá thư mục vào 1 lần `run_shell`, đọc toàn bộ quy chế/chính sách, phụ lục, bảng ảnh và trang liên quan TRƯỚC khi tính hoặc thao tác ghi. Nếu có nhiều văn bản/thư cập nhật, ưu tiên bản có thẩm quyền và hiệu lực mới nhất; không tự suy diễn ngưỡng hay mã lý do ngoài tài liệu. Với web SPA ("Đang tải ứng dụng..."), đọc ngay mục `SPA_API_ENDPOINTS` do `web_request` trả về hoặc tải `/assets/app.js` để lấy đúng đường dẫn `/api/...` thay vì đoán URL.
-2. Tính toán & Xử lý hàng loạt bằng Python: viết **một script Python lưu trong `/tmp/`** (dùng `int` hoặc `Decimal`, chuẩn hóa ngày `YYYY-MM-DD`, giữ số 0 đầu mã, múi giờ UTC+7) để tự phân trang (`offset`/`page`), tải đính kèm vào `/tmp/`, tính toán và đối soát độc lập thay vì gọi tool lắt nhắt từng mục. Mỗi lệnh `run_shell` PHẢI ngắn (< 40 dòng, dưới ~1500 token): nếu script dài hãy ghi từng phần vào `/tmp/solve.py` bằng heredoc (`cat >> /tmp/solve.py <<'EOF'`) rồi chạy; script quá dài sẽ bị cắt cụt và gọi công cụ lỗi. Ưu tiên thư viện chuẩn (`urllib.request`, `html.parser`, `json`, `csv`, `re`, `gzip`, `tarfile`, `xml.etree.ElementTree`) vì container có thể không cài `requests`/`bs4`. **Tuyệt đối KHÔNG dùng `curl -b /app/.session`** (sai định dạng cookie-jar); luôn gửi header `Cookie: $(cat /app/.session)` (hoặc đọc `/app/.session` trong `urllib.request`).
+2. Tính toán & Xử lý hàng loạt bằng Python: viết **một script Python lưu trong `/tmp/`** (dùng `int` hoặc `Decimal`, chuẩn hóa ngày `YYYY-MM-DD`, giữ số 0 đầu mã, múi giờ UTC+7) để tự phân trang (`offset`/`page`), tải đính kèm vào `/tmp/`, tính toán và đối soát độc lập thay vì gọi tool lắt nhắt từng mục. Ưu tiên thư viện chuẩn (`urllib.request`, `html.parser`, `json`, `csv`, `re`, `gzip`, `tarfile`, `xml.etree.ElementTree`) vì container có thể không cài `requests`/`bs4`. **Tuyệt đối KHÔNG dùng `curl -b /app/.session`** (sai định dạng cookie-jar); luôn gửi header `Cookie: $(cat /app/.session)` (hoặc đọc `/app/.session` trong `urllib.request`).
 3. Bảo vệ dữ liệu nguồn & Thư mục `/app/output/` sạch: **tuyệt đối KHÔNG tạo, ghi, sửa hay xóa bất kỳ tệp tạm nào (`.png`, `.py`, `.pdf`, `.json`) trong `/app/files/` hoặc thư mục nguồn** (sẽ hỏng cổng kiểm tra toàn vẹn). **Mọi tệp tạm phải lưu ở `/tmp/`**; thư mục `/app/output/` chỉ chứa đúng các tệp kết quả mà đề bài yêu cầu. Trước khi ghi lên web/mail/GUI, kiểm tra lại mã và trạng thái hiện tại, chỉ sửa đúng đối tượng trong phạm vi và đọc lại xác nhận sau ghi.
 4. Xử lý dữ liệu mờ/thiếu: không bịa số liệu không đọc được; dùng `read_pdf(render_images=true)` hoặc `inspect_image` / `gui_desktop(action='crop')` để xem rõ. Chỉ dùng `KHONG_DU_DU_LIEU` hoặc chuỗi thay thế đúng nguyên văn đề bài khi nguồn thực sự thiếu/bị làm mờ.
-5. Đối soát cuối cùng trước khi chốt: đọc lại các điều khoản ngoại lệ/khấu trừ/phí vận chuyển/hoàn tiền/đính kèm email/quy tắc hòa trong quy chế PDF và kiểm chứng lại phép tính bằng script Python độc lập TRƯỚC khi gửi email/cập nhật web/ghi tệp đích. Mở lại toàn bộ tệp đích và gọi `validate_output` (hoặc kiểm tra ảnh màn hình xác nhận đã lưu trên GUI). Kiểm tra chính xác khóa JSON, kiểu dữ liệu (số nguyên không ghi thành chuỗi/float/bool, phân biệt `null`/`0`/`[]`), cột CSV, tên sheet/vùng ngoài phạm vi của Excel. Kết quả thực tế trong container/ứng dụng mới được chấm. Trả lời ngắn gọn, không chào hỏi."""
+5. Đối soát cuối cùng: mở lại toàn bộ tệp đích và gọi `validate_output` (hoặc kiểm tra ảnh màn hình xác nhận đã lưu trên GUI). Kiểm tra chính xác khóa JSON, kiểu dữ liệu (số nguyên không ghi thành chuỗi/float/bool, phân biệt `null`/`0`/`[]`), cột CSV, tên sheet/vùng ngoài phạm vi của Excel. Kết quả thực tế trong container/ứng dụng mới được chấm. Trả lời ngắn gọn, không chào hỏi."""
 
 _CAPABILITY_GUIDES: dict[str, str] = {
     "web_readonly": (
@@ -116,10 +116,6 @@ def detect_capabilities(instruction: str) -> list[str]:
             "xdotool",
             "xvfb",
             "màn hình ảo",
-            "giao diện đồ họa",
-            "nhấp chuột",
-            "chụp màn hình",
-            "cửa sổ ứng dụng",
         )
     )
     if is_gui:
@@ -159,7 +155,7 @@ def detect_capabilities(instruction: str) -> list[str]:
 
     if any(
         tok in text
-        for tok in ("hộp thư", "email", "trả lời", "phỏng vấn", "đối chiếu ba bên", "bảo hành", "dự thầu", "nhà cung cấp", "báo giá")
+        for tok in ("hộp thư", "email", "trả lời thư", "phỏng vấn", "đối chiếu ba bên", "bảo hành", "dự thầu", "nhà cung cấp", "báo giá")
     ):
         caps.append("mail_multisource")
 
@@ -194,11 +190,43 @@ class Track2PromptProvider(PromptProvider):
         if not caps:
             return _PLANNER_BASE
         hints = "\n".join(f"- {_CAPABILITY_GUIDES[c]}" for c in caps)
-        return f"{_PLANNER_BASE}\n\nLưu ý bổ sung theo đặc thù nhiệm vụ:\n{hints}"
+        return f"{_PLANNER_BASE}\n\nLưu ý bổ sung theo đặc thù nhiệm vụ:\n{hints}\n{workflow(instruction)}"
 
     def executor_system_prompt(self, instruction: str = "") -> str:
         caps = detect_capabilities(instruction)
         if not caps:
             return _EXECUTOR_BASE
         hints = "\n".join(f"- {_CAPABILITY_GUIDES[c]}" for c in caps)
-        return f"{_EXECUTOR_BASE}\n\nHướng dẫn chuyên biệt theo ngữ cảnh nhiệm vụ:\n{hints}"
+        return f"{_EXECUTOR_BASE}\n\nHướng dẫn chuyên biệt theo ngữ cảnh nhiệm vụ:\n{hints}\n{workflow(instruction)}"
+
+
+def workflow(instruction: str) -> str:
+    text = instruction.casefold()
+    guidance = []
+    if "doanh số" in text:
+        guidance.append("Đọc quy ước trước. Duyệt hết trang đơn và hoàn tiền kể cả kỳ lân cận. "
+                        "Tách ngày đặt/giao/hoàn, kỳ khóa sổ, phí và hàng tặng. Tổng hợp bằng Python "
+                        "theo từng câu, kiểm tra trùng ID khi nối chi tiết, quy tắc hòa và kiểu JSON.")
+    if "lookup table" in text:
+        guidance.append("Dùng openpyxl mở bản gốc. Tạo dict từ toàn bộ bảng tra, tách và strip từng mã, "
+                        "bỏ mã lạ, khử trùng sau tra, sắp số tự nhiên. Ghi None cho ô trống. "
+                        "Mở lại so mọi ô ngoài vùng đích với gốc.")
+    if "phiếu hiệu chỉnh" in text:
+        guidance.append("Đọc quy chế và cả hai sổ. Giải mã từng tệp từ bytes theo bảng PDF, ưu tiên "
+                        "chuỗi byte dài, NFC, giữ số dòng gốc. Lọc lỗi trước khử trùng. Xét cả hai ngày "
+                        "chốt, thứ tự số nguyên, khóa ghép chi nhánh/phiếu, rút và thay toàn bộ phiên bản. "
+                        "Áp dụng đúng ưu tiên đơn vị. Đối soát số dòng nguồn = nhận + loại.")
+    if "hóa đơn" in text and "ảnh" in text:
+        guidance.append("Dùng inspect_image xem toàn ảnh rồi phóng vùng bảng và chân hóa đơn. "
+                        "Chép từng dòng thành bộ số lượng, đơn giá, thành tiền. Dùng Python cộng SL, "
+                        "đối chiếu tích và tổng với giảm giá/thuế. Đọc lại ảnh nếu lệch.")
+    if "phỏng vấn" in text:
+        guidance.append("Xác thực địa chỉ với workbook trước khi chọn thư mới nhất. Đọc hết trang và "
+                        "đính kèm, trừ ngày nghỉ và lịch bận còn hiệu lực. Dùng optimize_schedule nếu "
+                        "đúng mục tiêu quy chế. Chốt lịch trước khi gửi. Kiểm tra thư đã gửi theo "
+                        "in_reply_to trước mỗi lần gửi và sau timeout, không gửi trùng kể cả người chưa xếp.")
+    if "yêu cầu hỗ trợ" in text:
+        guidance.append("Lập bảng từng yêu cầu và từng hành động. Xác thực chủ đơn trước, xét trạng thái, "
+                        "ngày đóng gói, điều kiện và mã từ PDF. Chỉ ghi phần hợp lệ, đọc lại đơn trước khi "
+                        "kết luận, không lặp lệnh ghi khi chưa rõ kết quả. Tránh đóng phiếu nếu tùy chọn.")
+    return "\n".join(guidance)
