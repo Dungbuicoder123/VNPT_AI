@@ -212,6 +212,11 @@ Trên Python 3.12, bộ Team Harness có 34 bài kiểm thử và `Nhi_Track2` c
 
 ## 6. Nhật ký tiến độ (Changelog – Cập nhật sau mỗi commit)
 
+### Chưa phát hành – Kiểm tra hoàn thành nhiệm vụ
+
+- Kiểm tra phản hồi GUI trước khi chạy validator. Không coi cuộn trang, lỗi công cụ hoặc hết lượt thử là bằng chứng cập nhật. Yêu cầu quan sát lại khi màn hình không đổi. Đây là kiểm tra sơ bộ, chưa xác minh trạng thái cơ sở dữ liệu.
+- Nhận diện tên tệp có khoảng trắng và danh sách tệp cùng thư mục. Kiểm thử offline trên Python 3.12 đạt 43/43 bài lõi và 13/13 bài Nhi_Track2. Chưa đo điểm Harbor.
+
 ### Chưa phát hành – Sáu nhóm nhiệm vụ mẫu
 
 - Bổ sung hướng dẫn theo nội dung đề và kiểm tra dữ liệu liên tệp trước khi chấp nhận kết quả.

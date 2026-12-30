@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ KIT_DIR = Path(__file__).resolve().parents[2]
 if str(KIT_DIR) not in sys.path:
     sys.path.insert(0, str(KIT_DIR))
 
+from team_harness.tools.common import make_image_envelope
 from team_harness.agent import TeamAgent
 from team_harness.config import HarnessConfig, ModelRegistry
 from team_harness.context_manager import compact_messages, estimate_messages_tokens
@@ -348,7 +350,40 @@ class TestRole1Harness(unittest.IsolatedAsyncioTestCase):
         events = [s["event"] for s in traj["steps"] if s.get("phase") == "event"]
         self.assertIn("completion_rejected", events)
 
-    async def test_non_gui_task_omits_gui_schema_and_gui_only_guardrail(self):
+    def test_expected_paths(self):
+        from team_harness.agent import expected_outputs
+        self.assertEqual(expected_outputs("Ghi /app/output/Báo cáo.xlsx."), ["Báo cáo.xlsx"])
+        self.assertEqual(expected_outputs("/app/output/a.csv, b.json"), ["a.csv", "b.json"])
+        self.assertEqual(expected_outputs("/app/output/dir/a.v2.csv"), ["dir/a.v2.csv"])
+        self.assertEqual(expected_outputs("/app/output/../a.csv"), [])
+
+    async def test_gui_no_evidence(self):
+        task = "Bấm Lưu trên http://gui.local:8000 (token /app/.gui_token)"
+        for budget, count in [(120, 3), (20, 1)]:
+            replies = [_make_response(str(i), "v-swift", "Đã lưu") for i in range(count)]
+            self.assertEqual(await self._simulate(replies, task, budget), "failed")
+
+    async def test_gui_action_evidence(self):
+        for args, result, goal, status in [
+            ({"action": "click"}, "ERROR: timeout", "Bấm lưu", "failed"),
+            ({"action": "scroll"}, "OK", "Bấm lưu", "failed"),
+            ({"action": "scroll"}, "OK", "Chỉ xem được ảnh, điền form", "failed"),
+            ({"action": "scroll"}, "OK", "Duyệt đơn, không sửa khách hàng", "failed"),
+            ({"action": "batch", "actions": [{"action": "scroll"}]}, "OK", "Bấm lưu", "failed"),
+            ({"action": "batch", "actions": [{"action": "click"}]}, "OK", "Bấm lưu", "completed"),
+            ({"action": "screenshot"}, "OK", "Chỉ đọc", "completed"),
+        ]:
+            with self.subTest(args=args), patch("team_harness.tools.gui.DesktopGUITool.execute", return_value=result):
+                call = _make_response("1", "v-swift", content=None, tool_calls=[{
+                    "id": "tc", "type": "function",
+                    "function": {"name": "gui_desktop", "arguments": json.dumps(args)},
+                }], finish_reason="tool_calls")
+                replies = [call, _make_response("2", "v-swift", "Đã lưu")]
+                task = goal + " trên http://gui.local:8000 (token /app/.gui_token)"
+                self.assertEqual(await self._simulate(replies, task, 20), status)
+
+    @patch("team_harness.tools.gui.DesktopGUITool.execute", return_value="GUI [http] action=click thành công")
+    async def test_non_gui_task_omits_gui_schema_and_gui_only_guardrail(self, gui):
         # Non-GUI task must omit gui_desktop from tool schemas sent to LLM
         status = await self._simulate([_make_response("1", "v-swift", "Đã hoàn tất.")], task="Tính tổng trong /app/files/a.csv")
         self.assertEqual(status, "completed")
@@ -402,13 +437,20 @@ class TestRole1Harness(unittest.IsolatedAsyncioTestCase):
                 finish_reason="tool_calls",
             ),
             _make_response("2", "v-swift", "Đã ghi /app/output/answer.json."),
+            _make_response("shot", "v-swift", content=None, tool_calls=[{
+                "id": "tc_shot", "type": "function",
+                "function": {"name": "gui_desktop", "arguments": '{"action":"screenshot"}'},
+            }], finish_reason="tool_calls"),
             _make_response("3", "v-swift", "Đã xác nhận thao tác trên GUI và ghi xong."),
         ]
         with patch("team_harness.agent.ValidateOutputTool.execute", return_value='{"ok":true}'), \
-             patch("team_harness.tools.gui.DesktopGUITool.execute", return_value="GUI [http] action=click thành công.\nCẢNH BÁO [UNCHANGED_SCREEN x1]: Màn hình KHÔNG THAY ĐỔI"):
+             patch("team_harness.tools.gui.DesktopGUITool.execute", side_effect=[
+                 "GUI [http] action=click thành công. [UNCHANGED_SCREEN x1]",
+                 make_image_envelope("GUI [http] action=screenshot thành công", ["data:image/png;base64,AA=="]),
+             ]):
             status = await self._simulate(fake_gui_calls, task=gui_out_task, budget=120)
             self.assertEqual(status, "completed")
-            self.assertEqual(len(self.client.calls), 3)
+            self.assertEqual(len(self.client.calls), 4)
             traj = json.loads(self.log_path.read_text(encoding="utf-8"))
             events = [s["event"] for s in traj["steps"] if s.get("phase") == "event"]
             self.assertIn("completion_rejected", events)

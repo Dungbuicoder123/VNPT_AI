@@ -63,7 +63,45 @@ _GUI_DONE_CONFIRM_RE = re.compile(
     r"hoàn\s+thành|hoàn\s+tất|thành\s+công|saved|submitted|completed|done)"
 )
 
-_GUI_MUTATING_ACTIONS = frozenset({"click", "double_click", "drag", "type", "key", "scroll", "batch"})
+_GUI_INTERACTIONS = {"click", "double_click", "drag", "type", "key"}
+_GUI_WRITE = re.compile(
+    r"(?i)\b(?:bấm lưu|nhấn lưu|lưu thay đổi|cập nhật|duyệt|từ chối|điền|"
+    r"submit|approve|reject|save changes|update)\b"
+)
+_GUI_READ = re.compile(r"(?i)\b(?:chỉ (?:đọc|xem|tra cứu)|read[- ]only)\b")
+
+# Accept multi-word paths, dotted filenames and comma-separated siblings.
+_FILE = r"[\w()-]+(?:[ ./]+[\w()-]+)*?\.\w+\b(?![./][\w-])"
+_OUTPUT = re.compile(r"/app/output/(" + _FILE + r")")
+_SIBLING = re.compile(r"[`\x22']?\s*[,;]\s*[`\x22']?([\w.-]+\.\w+)\b")
+
+
+def expected_outputs(instruction: str) -> list[str]:
+    files = set()
+    for match in _OUTPUT.finditer(instruction):
+        name = match[1]
+        if ".." in name.split("/"):
+            continue
+        files.add(name)
+        pos = match.end()
+        while sibling := _SIBLING.match(instruction, pos):
+            files.add(str(Path(name).with_name(sibling[1])))
+            pos = sibling.end()
+    return sorted(files)
+
+
+def _gui_interaction(raw_args: Any) -> bool:
+    try:
+        args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+    except ValueError:
+        return False
+    if not isinstance(args, dict):
+        return False
+    steps = args.get("actions") if str(args.get("action")).lower() == "batch" else [args]
+    return isinstance(steps, list) and any(
+        isinstance(step, dict) and str(step.get("action")).lower() in _GUI_INTERACTIONS
+        for step in steps
+    )
 
 
 class TeamAgent(BaseAgent):
@@ -169,20 +207,18 @@ class TeamAgent(BaseAgent):
     async def _execute(self, instruction: str, environment: Any, recorder: TrajectoryRecorder,
                        registry: ModelRegistry, llm: VNPTLLMClient, start_time: float) -> None:
         cfg = self.harness_config
-        # Only infer concrete paths, leaving GUI-only tasks alone.
-        expected = sorted(set(re.findall(
-            r"/app/output/([\w./-]+\.\w+)\b", instruction
-        )))
+        expected = expected_outputs(instruction)
         caps = detect_capabilities(instruction)
         is_gui_task = "gui_desktop" in caps
         consecutive_empty_or_truncated = 0
         validation_rejects = 0
         unfinished_rejects = 0
         mid_task_timeout_recoveries = 0
-        gui_mutating_calls = 0
-        gui_changed_calls = 0
-        gui_unchanged_streak = 0
-        last_gui_unchanged = False
+        gui_observed = gui_interacted = gui_uncertain = False
+        gui_retries = 0
+        requires_change = is_gui_task and (
+            bool(_GUI_WRITE.search(instruction)) or (not expected and not _GUI_READ.search(instruction))
+        )
         step_counter = 0
         plan_text = ""
         deadline_monotonic = start_time + cfg.task_time_budget_sec
@@ -425,6 +461,26 @@ class TeamAgent(BaseAgent):
                     messages.append({"role": "user", "content": problem})
                     continue
 
+                # A retry limit bounds cost, never establishes success.
+                problem = ""
+                if is_gui_task:
+                    if not gui_observed:
+                        problem = "Chưa có phản hồi GUI thành công. Hãy kiểm tra màn hình."
+                    elif requires_change and not gui_interacted:
+                        problem = "Chưa có thao tác cập nhật GUI thành công. Kiểm tra trạng thái trước khi thử lại."
+                    elif requires_change and gui_uncertain:
+                        problem = "Chưa rõ kết quả thao tác. Chụp lại màn hình để xác minh, tránh gửi lặp."
+                    elif requires_change and not _GUI_DONE_CONFIRM_RE.search(content):
+                        problem = "Hãy kiểm tra và xác nhận trạng thái đã lưu trên GUI."
+                if problem:
+                    recorder.record_event(step=step_counter, event="completion_rejected", detail=problem)
+                    if gui_retries >= 2 or deadline_monotonic - time.monotonic() <= 25:
+                        recorder.finalize("failed", summary=problem)
+                        return
+                    gui_retries += 1
+                    messages.append({"role": "user", "content": problem})
+                    continue
+
                 if expected:
                     val_timeout = max(5.0, min(35.0, rem_after_llm - 2.0))
                     try:
@@ -450,46 +506,6 @@ class TeamAgent(BaseAgent):
                             return
                         messages.append({"role": "user", "content": problem})
                         continue
-
-                # GUI completion guardrails (prevent premature stop with unsaved GUI/DB state)
-                if is_gui_task and not expected and rem_after_llm > 25.0 and unfinished_rejects < 2:
-                    gui_problem = ""
-                    if gui_mutating_calls == 0:
-                        gui_problem = (
-                            "Bạn chưa thực hiện thao tác nhập/lưu nào trên giao diện GUI (`gui_desktop`). "
-                            "Hãy hoàn tất điền/thao tác và bấm Lưu trên màn hình GUI rồi xác nhận kết quả."
-                        )
-                    elif last_gui_unchanged:
-                        gui_problem = (
-                            "Thao tác `gui_desktop` gần nhất không làm thay đổi màn hình (`UNCHANGED_SCREEN`). "
-                            "Hãy kiểm tra lại ảnh màn hình GUI (chữ thập hồng + lưới 100px) và xác nhận kết quả đã được lưu."
-                        )
-                    elif not _GUI_DONE_CONFIRM_RE.search(content):
-                        gui_problem = (
-                            "Nhiệm vụ này chấm theo trạng thái lưu trên ứng dụng GUI. Hãy kiểm tra ảnh màn hình cuối "
-                            "và xác nhận rõ kết quả đã được lưu thành công trước khi kết thúc."
-                        )
-                    if gui_problem:
-                        unfinished_rejects += 1
-                        recorder.record_event(step=step_counter, event="completion_rejected", detail=gui_problem)
-                        messages.append({"role": "user", "content": gui_problem})
-                        continue
-                elif (
-                    is_gui_task
-                    and expected
-                    and rem_after_llm > 45.0
-                    and unfinished_rejects < 1
-                    and (gui_unchanged_streak >= 2 or (last_gui_unchanged and gui_changed_calls == 0))
-                ):
-                    unfinished_rejects += 1
-                    gui_problem = (
-                        "Các thao tác `gui_desktop` gần nhất đều báo màn hình KHÔNG THAY ĐỔI (`UNCHANGED_SCREEN`). "
-                        "Bộ chấm kiểm tra cả trạng thái thực tế đã lưu trên ứng dụng GUI (DB), KHÔNG chỉ tệp trong `/app/output/`. "
-                        "Hãy kiểm tra màn hình GUI để chắc chắn toàn bộ thao tác duyệt/từ chối/cập nhật đã thực sự được lưu trên hệ thống."
-                    )
-                    recorder.record_event(step=step_counter, event="completion_rejected", detail=gui_problem)
-                    messages.append({"role": "user", "content": gui_problem})
-                    continue
 
                 recorder.finalize("completed", summary=content)
                 return
@@ -531,19 +547,13 @@ class TeamAgent(BaseAgent):
 
                 output, image_urls = extract_image_envelope(raw_output)
                 if fn_name == "gui_desktop":
-                    try:
-                        g_act = str((json.loads(raw_args) if isinstance(raw_args, str) else raw_args).get("action") or "").lower()
-                    except Exception:
-                        g_act = ""
-                    if g_act in _GUI_MUTATING_ACTIONS:
-                        gui_mutating_calls += 1
-                        if "UNCHANGED_SCREEN" in output:
-                            last_gui_unchanged = True
-                            gui_unchanged_streak += 1
-                        elif not output.startswith("ERROR"):
-                            last_gui_unchanged = False
-                            gui_unchanged_streak = 0
-                            gui_changed_calls += 1
+                    success = bool(output.strip() or image_urls) and not output.lstrip().startswith("ERROR")
+                    gui_observed |= success
+                    if _gui_interaction(raw_args):
+                        gui_interacted |= success
+                        gui_uncertain = not success or "UNCHANGED_SCREEN" in output
+                    elif success and image_urls and "action=screenshot " in output:
+                        gui_uncertain = False
                 if image_urls:
                     pending_image_urls.extend(image_urls)
                 messages.append(
