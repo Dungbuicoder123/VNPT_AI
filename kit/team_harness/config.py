@@ -74,13 +74,13 @@ class HarnessConfig:
 
     request_timeout_sec: float = 45.0  # Fail fast on stalled gateway sockets (p90 is ~17s)
     sdk_max_retries: int = 1
-    task_time_budget_sec: float = 550.0  # Safety margin before 600s Harbor hard timeout
-    wrap_up_time_sec: float = 440.0  # Inject wrap-up nudge when ~110s remain
+    task_time_budget_sec: float = 530.0  # 70s safety margin before 600s Harbor hard timeout
+    wrap_up_time_sec: float = 400.0  # Inject wrap-up nudge when ~130s remain
     wrap_up_remaining_steps: int = 6  # Inject wrap-up nudge when <= 6 steps remain
     max_steps: int = 50
     enable_initial_planning: bool = True
     planner_alias: str = "v-pro"
-    planner_reasoning_effort: str = "medium"
+    planner_reasoning_effort: str = "low"
     executor_alias: str = "v-swift"
     fast_alias: str = "v-flash"
     default_max_tokens: int = 8192

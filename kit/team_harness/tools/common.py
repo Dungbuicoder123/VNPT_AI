@@ -90,12 +90,12 @@ async def run_container_python(
     """Run a self-contained Python 3 script inside the container without shell quoting issues."""
     script_b64 = base64.b64encode(zlib.compress(script.encode("utf-8"), level=9)).decode("ascii")
     payload_b64 = base64.b64encode(
-        json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
+        zlib.compress(json.dumps(payload or {}, ensure_ascii=False).encode("utf-8"), level=9)
     ).decode("ascii")
     cmd = (
         "python3 -c "
         "\"import base64,json,sys,zlib;"
-        "PAYLOAD=json.loads(base64.b64decode(sys.argv[1]).decode('utf-8'));"
+        "PAYLOAD=json.loads(zlib.decompress(base64.b64decode(sys.argv[1])).decode('utf-8'));"
         "exec(compile(zlib.decompress(base64.b64decode(sys.argv[2])).decode('utf-8'),'<tool>','exec'))\" "
         f"{payload_b64} {script_b64}"
     )

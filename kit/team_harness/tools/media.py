@@ -132,6 +132,10 @@ import io
 import json
 import mimetypes
 import os
+import shutil
+import struct
+import subprocess
+import tempfile
 
 path = PAYLOAD["path"]
 max_dim = max(256, min(int(PAYLOAD.get("max_dim") or 1280), 2048))
@@ -141,26 +145,59 @@ if not os.path.isfile(path):
     print(json.dumps({"error": f"Không tìm thấy tệp ảnh: {path}"}, ensure_ascii=False))
     raise SystemExit(0)
 
+orig_size = None
+new_size = None
+raw_bytes = None
+mime = None
+
 try:
     from PIL import Image, ImageOps
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im)
-        orig_size = im.size
-        if im.mode not in ("RGB", "L"):
-            im = im.convert("RGB")
-        elif im.mode == "L":
+        orig_size = list(im.size)
+        if im.mode != "RGB":
             im = im.convert("RGB")
         im.thumbnail((max_dim, max_dim))
-        new_size = im.size
+        new_size = list(im.size)
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=quality, optimize=True)
         raw_bytes = buf.getvalue()
         mime = "image/jpeg"
 except Exception:
-    orig_size = None
-    new_size = None
-    raw_bytes = open(path, "rb").read()
-    mime = mimetypes.guess_type(path)[0] or "image/png"
+    # Fallback 1: ImageMagick `convert` (commonly installed in Linux containers without Pillow)
+    conv = shutil.which("convert")
+    if conv:
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                out_jpg = os.path.join(td, "out.jpg")
+                ident = shutil.which("identify")
+                if ident:
+                    ir = subprocess.run([ident, "-format", "%w %h", f"{path}[0]"], capture_output=True, text=True, timeout=10)
+                    parts = (ir.stdout or "").strip().split()
+                    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                        orig_size = [int(parts[0]), int(parts[1])]
+                cr = subprocess.run(
+                    [conv, f"{path}[0]", "-auto-orient", "-resize", f"{max_dim}x{max_dim}>", "-quality", str(quality), out_jpg],
+                    capture_output=True,
+                    timeout=20,
+                )
+                if cr.returncode == 0 and os.path.isfile(out_jpg) and os.path.getsize(out_jpg) > 0:
+                    raw_bytes = open(out_jpg, "rb").read()
+                    mime = "image/jpeg"
+                    if ident:
+                        ir2 = subprocess.run([ident, "-format", "%w %h", out_jpg], capture_output=True, text=True, timeout=10)
+                        parts2 = (ir2.stdout or "").strip().split()
+                        if len(parts2) >= 2 and parts2[0].isdigit() and parts2[1].isdigit():
+                            new_size = [int(parts2[0]), int(parts2[1])]
+        except Exception:
+            raw_bytes = None
+    if raw_bytes is None:
+        raw_bytes = open(path, "rb").read()
+        mime = mimetypes.guess_type(path)[0] or "image/png"
+        if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n") and len(raw_bytes) >= 24:
+            w, h = struct.unpack(">II", raw_bytes[16:24])
+            orig_size = [w, h]
+            new_size = [w, h]
 
 b64 = base64.b64encode(raw_bytes).decode("ascii")
 print(

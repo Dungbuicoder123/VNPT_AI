@@ -61,6 +61,7 @@ import html.parser
 import json
 import os
 import re
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -73,6 +74,7 @@ json_body = bool(PAYLOAD.get("json_body", False))
 extra_headers = PAYLOAD.get("headers") or {}
 cookie_file = PAYLOAD.get("cookie_file") or "/app/.session"
 parse_html = bool(PAYLOAD.get("parse_html", True))
+save_to = (PAYLOAD.get("save_to") or "").strip()
 
 if params:
     parsed = urllib.parse.urlsplit(url)
@@ -135,6 +137,9 @@ class _CompactHTMLParser(html.parser.HTMLParser):
         self.scripts = []
         self.forms = []
         self._cur_form = None
+        self._cur_select = None
+        self._cur_option = None
+        self._cur_button = None
         self._cur_link_href = None
         self._cur_link_text = []
 
@@ -164,14 +169,26 @@ class _CompactHTMLParser(html.parser.HTMLParser):
                 "inputs": [],
             }
         elif tag in ("input", "select", "textarea", "button") and self._cur_form is not None:
-            self._cur_form["inputs"].append(
-                {
-                    "tag": tag,
-                    "type": attr_map.get("type", ""),
-                    "name": attr_map.get("name", ""),
-                    "value": attr_map.get("value", ""),
-                }
-            )
+            item = {
+                "tag": tag,
+                "type": attr_map.get("type", ""),
+                "name": attr_map.get("name", ""),
+                "value": attr_map.get("value", ""),
+            }
+            if attr_map.get("placeholder"):
+                item["placeholder"] = attr_map["placeholder"]
+            if attr_map.get("title"):
+                item["title"] = attr_map["title"]
+            if tag == "select":
+                item["options"] = []
+                self._cur_select = item
+            elif tag == "button":
+                self._cur_button = (item, [])
+            self._cur_form["inputs"].append(item)
+        elif tag == "option" and self._cur_select is not None:
+            self._cur_option = {"value": attr_map.get("value", ""), "label": []}
+            if "selected" in attr_map:
+                self._cur_option["selected"] = True
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -187,6 +204,22 @@ class _CompactHTMLParser(html.parser.HTMLParser):
             self.links.append((label, self._cur_link_href))
             self._cur_link_href = None
             self._cur_link_text = []
+        elif tag == "option" and self._cur_option is not None and self._cur_select is not None:
+            lbl = " ".join("".join(self._cur_option["label"]).split())
+            if len(self._cur_select["options"]) < 20:
+                entry = {"value": self._cur_option["value"], "label": lbl}
+                if self._cur_option.get("selected"):
+                    entry["selected"] = True
+                self._cur_select["options"].append(entry)
+            self._cur_option = None
+        elif tag == "select":
+            self._cur_select = None
+        elif tag == "button" and self._cur_button is not None:
+            btn_item, btn_parts = self._cur_button
+            lbl = " ".join("".join(btn_parts).split())
+            if lbl:
+                btn_item["label"] = lbl
+            self._cur_button = None
         elif tag == "form" and self._cur_form is not None:
             self.forms.append(self._cur_form)
             self._cur_form = None
@@ -198,19 +231,78 @@ class _CompactHTMLParser(html.parser.HTMLParser):
             self.title.append(data)
         if self._cur_link_href is not None:
             self._cur_link_text.append(data)
+        if self._cur_option is not None:
+            self._cur_option["label"].append(data)
+        if self._cur_button is not None:
+            self._cur_button[1].append(data)
         self.text_parts.append(data)
 
 try:
     with urllib.request.urlopen(req, timeout=30) as resp:
         status = resp.status
         resp_headers = dict(resp.headers.items())
-        raw = resp.read().decode("utf-8", errors="replace")
+        raw_bytes = resp.read()
 except urllib.error.HTTPError as exc:
     status = exc.code
     resp_headers = dict(exc.headers.items()) if exc.headers else {}
-    raw = exc.read().decode("utf-8", errors="replace")
+    raw_bytes = exc.read()
 
 ctype = (resp_headers.get("Content-Type") or resp_headers.get("content-type") or "").lower()
+cdisp = resp_headers.get("Content-Disposition") or resp_headers.get("content-disposition") or ""
+_BINARY_MAGIC = (
+    b"%PDF-",
+    b"\x89PNG\r\n\x1a\n",
+    b"\xff\xd8\xff",
+    b"PK\x03\x04",
+    b"GIF87a",
+    b"GIF89a",
+    b"\xd0\xcf\x11\xe0",
+    b"\x1f\x8b\x08",
+)
+is_binary = (
+    ctype.startswith(("application/pdf", "image/", "application/vnd.", "application/zip", "application/octet-stream", "application/msword"))
+    or raw_bytes.startswith(_BINARY_MAGIC)
+    or ("attachment" in cdisp.lower() and "html" not in ctype)
+    or (not ctype.startswith(("text/", "application/json", "application/xml", "application/javascript")) and b"\x00" in raw_bytes[:1024])
+)
+
+if save_to or (is_binary and 200 <= status < 300):
+    target_path = save_to
+    if not target_path:
+        base_name = ""
+        m_cd = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";\r\n]+)"?', cdisp, re.I)
+        if m_cd:
+            base_name = os.path.basename(urllib.parse.unquote(m_cd.group(1).strip()))
+        if not base_name:
+            parts = urllib.parse.urlsplit(url)
+            qmap = dict(urllib.parse.parse_qsl(parts.query))
+            for qk in ("ten", "file", "filename", "name", "attachment"):
+                if qmap.get(qk):
+                    base_name = os.path.basename(qmap[qk])
+                    break
+            if not base_name:
+                base_name = os.path.basename(parts.path) or "download.bin"
+        base_name = re.sub(r"[^A-Za-z0-9._-]", "_", base_name)
+        if "." not in base_name:
+            if raw_bytes.startswith(b"%PDF-") or "pdf" in ctype:
+                base_name += ".pdf"
+            elif raw_bytes.startswith(b"\x89PNG"):
+                base_name += ".png"
+            elif raw_bytes.startswith(b"\xff\xd8\xff"):
+                base_name += ".jpg"
+            elif raw_bytes.startswith(b"PK\x03\x04"):
+                base_name += ".xlsx" if "sheet" in ctype or "excel" in ctype else ".zip"
+        base_tmp = "/tmp" if os.path.isdir("/tmp") else tempfile.gettempdir()
+        target_path = os.path.join(base_tmp, f"web_download_{base_name}")
+    os.makedirs(os.path.dirname(target_path) or tempfile.gettempdir(), exist_ok=True)
+    with open(target_path, "wb") as fh:
+        fh.write(raw_bytes)
+    print(f"HTTP {status} {url}")
+    print(f"SAVED_TO: {target_path} ({len(raw_bytes)} bytes, Content-Type: {ctype or 'unknown'})")
+    print("GỢI Ý: Dùng read_pdf(render_images=true) / inspect_image / inspect_excel để đọc tệp vừa tải.")
+    raise SystemExit(0)
+
+raw = raw_bytes.decode("utf-8", errors="replace")
 is_html = ("html" in ctype) or raw.lstrip().lower().startswith(("<!doctype html", "<html"))
 
 print(f"HTTP {status} {url}")
@@ -224,9 +316,61 @@ if parse_html and is_html:
     clean_text = "\n".join(line for line in lines if line)
     print("TEXT:\n" + clean_text)
     if parser.links:
-        print("\nLINKS:")
-        for label, href in parser.links[:40]:
-            print(f"- [{label}] -> {href}")
+        _FILE_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".xlsx", ".xls", ".csv", ".zip", ".gz", ".docx", ".doc")
+        _PAG_QUERY_RE = re.compile(r"(?i)(?:^|[?&])(page|p|trang|offset|cursor|start|limit|per_page|status|tab|loc|q|filter)=")
+        _PAG_LABEL_RE = re.compile(r"(?i)^(?:\d+|trang\s*\d*|sau|tiếp|tiếp\s*theo|trước|cuối|đầu|next|prev|previous|last|first|>+|>>|<+|<<|»|«|→|←)$")
+        attach_links = []
+        pag_links = []
+        regular_links = []
+        seen_attach = set()
+        seen_pag = set()
+        for label, href in parser.links:
+            full_href = urllib.parse.urljoin(url, href)
+            split_h = urllib.parse.urlsplit(full_href)
+            path_l = split_h.path.lower()
+            query_l = split_h.query.lower()
+            is_file_link = (
+                path_l.endswith(_FILE_EXTS)
+                or any(ext in query_l for ext in _FILE_EXTS)
+                or any(tok in path_l for tok in ("/files/", "/dinh-kem", "/download", "/attachment"))
+            )
+            if is_file_link:
+                if full_href not in seen_attach:
+                    seen_attach.add(full_href)
+                    attach_links.append((label, href, full_href))
+                continue
+            if _PAG_QUERY_RE.search(full_href) or _PAG_LABEL_RE.match((label or "").strip()):
+                if full_href not in seen_pag:
+                    seen_pag.add(full_href)
+                    pag_links.append((label, href, full_href))
+                continue
+            regular_links.append((label, href, full_href))
+
+        if attach_links:
+            print("\nATTACHMENT_LINKS (tải về /tmp/ bằng web_request):")
+            for label, href, full_href in attach_links[:30]:
+                if href != full_href:
+                    print(f"- [{label}] -> {href} (tải qua web_request: {full_href})")
+                else:
+                    print(f"- [{label}] -> {href}")
+        if pag_links:
+            print("\nPAGINATION_AND_NAV_LINKS (phân trang / bộ lọc / điều hướng):")
+            for label, href, full_href in pag_links[:30]:
+                print(f"- [{label}] -> {href}")
+        if regular_links:
+            print("\nLINKS:")
+            if len(regular_links) <= 40:
+                show_links = regular_links
+                tail_links = []
+            else:
+                show_links = regular_links[:25]
+                tail_links = regular_links[-10:]
+            for label, href, full_href in show_links:
+                print(f"- [{label}] -> {href}")
+            if tail_links:
+                print(f"... (ẩn {len(regular_links) - len(show_links) - len(tail_links)} liên kết ở giữa) ...")
+                for label, href, full_href in tail_links:
+                    print(f"- [{label}] -> {href}")
     if parser.forms:
         print("\nFORMS:")
         for form in parser.forms[:10]:
@@ -316,6 +460,10 @@ class WebRequestTool(BaseTool):
                 "type": "boolean",
                 "description": "True để chuyển HTML sang text + links + forms gọn nhẹ (mặc định True).",
             },
+            "save_to": {
+                "type": "string",
+                "description": "Đường dẫn trong /tmp/ để lưu nguyên bản nội dung phản hồi (dùng để tải tệp đính kèm PDF/ảnh/Excel, ví dụ: /tmp/attachment.pdf).",
+            },
         },
         "required": ["url"],
     }
@@ -350,6 +498,12 @@ class WebRequestTool(BaseTool):
                     f"ERROR: Thao tác {method} yêu cầu đặt 'allow_write': true để xác nhận đề bài có yêu cầu thay đổi dữ liệu."
                 )
 
+        save_to = str(args.get("save_to") or "").strip()
+        if save_to:
+            norm_save = save_to.replace("\\", "/")
+            if is_forbidden_path(norm_save) or not norm_save.startswith("/tmp/") or "/../" in norm_save or norm_save.endswith("/.."):
+                return "ERROR: Tham số 'save_to' chỉ được phép lưu tệp tạm bên trong thư mục /tmp/ (ví dụ: /tmp/file.pdf)."
+
         payload = {
             "url": url,
             "method": method,
@@ -359,6 +513,7 @@ class WebRequestTool(BaseTool):
             "headers": args.get("headers"),
             "cookie_file": cookie_file,
             "parse_html": bool(args.get("parse_html", True)),
+            "save_to": save_to,
         }
         rc, stdout, stderr = await run_container_python(
             environment,

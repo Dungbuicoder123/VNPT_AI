@@ -109,6 +109,15 @@ class TestRole3PromptsAndValidator(unittest.IsolatedAsyncioTestCase):
         x11_like = "Màn hình ảo đã chạy sẵn (DISPLAY=:99, 1280x800). Dùng xdotool để thao tác."
         self.assertIn("gui_desktop", detect_capabilities(x11_like))
 
+        # Scheduling task gets scheduling capability + optimize_schedule guidance
+        sched_like = "Xếp lịch phỏng vấn theo hộp thư http://mail.local:8080/mail và quy chế giãn ca."
+        sched_caps = detect_capabilities(sched_like)
+        self.assertIn("scheduling", sched_caps)
+        self.assertIn("mail_multisource", sched_caps)
+        sched_prompt = pp.executor_system_prompt(sched_like)
+        self.assertIn("optimize_schedule", sched_prompt)
+        self.assertIn("save_to='/tmp/...'", sched_prompt)
+
     def test_team_agent_uses_track2_prompt_provider_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             agent = TeamAgent(logs_dir=Path(tmp))

@@ -430,3 +430,134 @@ class TestRole2Tools(unittest.IsolatedAsyncioTestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    async def test_web_request_binary_attachment_autosave_and_save_to_guardrail(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        pdf_bytes = b"%PDF-1.4\n%fake-attachment-bytes\n%%EOF\n"
+
+        class _AttachHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                if self.path == "/mail/M-1":
+                    body = b"<!doctype html><html><body><a href='/files/doc.pdf'>doc.pdf</a></body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/files/doc.pdf":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/pdf")
+                    self.end_headers()
+                    self.wfile.write(pdf_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _AttachHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            env = _LocalPythonEnvironment()
+            reg = ToolRegistry([WebRequestTool(read_only=True)])
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+            # Relative file link in HTML is annotated with full download URL
+            html_out = await reg.dispatch(env, "web_request", json.dumps({"url": f"{base}/mail/M-1", "cookie_file": ""}))
+            self.assertIn(f"{base}/files/doc.pdf", html_out)
+
+            # save_to outside /tmp/ is blocked
+            bad_save = await reg.dispatch(
+                env,
+                "web_request",
+                json.dumps({"url": f"{base}/files/doc.pdf", "cookie_file": "", "save_to": "/app/files/doc.pdf"}),
+            )
+            self.assertIn("ERROR", bad_save)
+
+            # Binary PDF response is automatically saved to temp file
+            bin_out = await reg.dispatch(env, "web_request", json.dumps({"url": f"{base}/files/doc.pdf", "cookie_file": ""}))
+            self.assertIn("SAVED_TO:", bin_out)
+            saved_line = [ln for ln in bin_out.splitlines() if ln.startswith("SAVED_TO:")][0]
+            saved_path = saved_line.split("SAVED_TO:", 1)[1].strip().split(" (", 1)[0]
+            try:
+                self.assertEqual(Path(saved_path).read_bytes(), pdf_bytes)
+            finally:
+                Path(saved_path).unlink(missing_ok=True)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    async def test_web_request_preserves_pagination_select_options_and_query_pdf_magic(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        pdf_bytes = b"%PDF-1.4\n%magic-header-without-null-bytes\n%%EOF\n"
+
+        class _PagHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                if self.path == "/erp":
+                    rows = "".join(
+                        f"<tr><td><a href='/erp?m=cong-tac&id=DN-{4051 + i}'>DN-{4051 + i}</a></td></tr>"
+                        for i in range(55)
+                    )
+                    html = (
+                        "<!doctype html><html><head><title>ERP</title></head><body>"
+                        "<form action='/erp' method='GET'>"
+                        "<input name='loc' placeholder='Tìm theo phòng ban'>"
+                        "<select name='status'><option value=''>Tất cả</option><option value='CD'>Chờ duyệt</option></select>"
+                        "<button type='submit'>Áp dụng</button></form>"
+                        f"<table>{rows}</table>"
+                        "<div class='pager'><a href='/erp?m=cong-tac&trang=2'>Trang sau</a>"
+                        "<a href='/erp/dinh-kem?ten=IMG_0001.pdf'>Tải phiếu</a></div>"
+                        "</body></html>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(html)
+                elif self.path == "/erp/dinh-kem?ten=IMG_0001.pdf":
+                    # Served with wrong text/plain header, must still auto-save by %PDF- magic + ?ten= filename
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(pdf_bytes)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _PagHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            env = _LocalPythonEnvironment()
+            reg = ToolRegistry([WebRequestTool(read_only=True)])
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+            out = await reg.dispatch(env, "web_request", json.dumps({"url": f"{base}/erp", "cookie_file": ""}))
+            self.assertIn("PAGINATION_AND_NAV_LINKS", out)
+            self.assertIn("/erp?m=cong-tac&trang=2", out)
+            self.assertIn("ATTACHMENT_LINKS", out)
+            self.assertIn(f"{base}/erp/dinh-kem?ten=IMG_0001.pdf", out)
+            self.assertIn("Chờ duyệt", out)
+            self.assertIn("Tìm theo phòng ban", out)
+
+            pdf_out = await reg.dispatch(
+                env, "web_request", json.dumps({"url": f"{base}/erp/dinh-kem?ten=IMG_0001.pdf", "cookie_file": ""})
+            )
+            self.assertIn("SAVED_TO:", pdf_out)
+            self.assertIn("IMG_0001.pdf", pdf_out)
+            saved_line = [ln for ln in pdf_out.splitlines() if ln.startswith("SAVED_TO:")][0]
+            saved_path = saved_line.split("SAVED_TO:", 1)[1].strip().split(" (", 1)[0]
+            try:
+                self.assertEqual(Path(saved_path).read_bytes(), pdf_bytes)
+            finally:
+                Path(saved_path).unlink(missing_ok=True)
+        finally:
+            srv.shutdown()
+            srv.server_close()

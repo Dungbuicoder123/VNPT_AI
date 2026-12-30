@@ -333,6 +333,96 @@ class TestRole1Harness(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(changed)
         self.assertEqual(result, head)
 
+    async def test_premature_mid_thought_stop_rejected_and_resumed(self):
+        status = await self._simulate(
+            [
+                _make_response("1", "v-swift", "Trang vẫn hiển thị 1/3. Có vẻ như click chưa chuyển trang. Hãy thử click lại nút Trang sau."),
+                _make_response("2", "v-swift", "Đã hoàn thành đối chiếu và lưu kết quả."),
+            ],
+            task="Hoàn thành đối chiếu",
+            budget=120,
+        )
+        self.assertEqual(status, "completed")
+        self.assertEqual(len(self.client.calls), 2)
+        traj = json.loads(self.log_path.read_text(encoding="utf-8"))
+        events = [s["event"] for s in traj["steps"] if s.get("phase") == "event"]
+        self.assertIn("completion_rejected", events)
+
+    async def test_non_gui_task_omits_gui_schema_and_gui_only_guardrail(self):
+        # Non-GUI task must omit gui_desktop from tool schemas sent to LLM
+        status = await self._simulate([_make_response("1", "v-swift", "Đã hoàn tất.")], task="Tính tổng trong /app/files/a.csv")
+        self.assertEqual(status, "completed")
+        tool_names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}
+        self.assertNotIn("gui_desktop", tool_names)
+
+        # GUI-only task includes gui_desktop and rejects completion when 0 GUI mutating calls occurred
+        gui_task = "Mở phần mềm trên màn hình desktop ảo http://gui.local:8000 (token /app/.gui_token) và bấm Lưu."
+        status_gui = await self._simulate(
+            [
+                _make_response("1", "v-swift", "Đã xem màn hình xong."),
+                _make_response(
+                    "2",
+                    "v-swift",
+                    content=None,
+                    tool_calls=[{
+                        "id": "tc_click",
+                        "type": "function",
+                        "function": {"name": "gui_desktop", "arguments": json.dumps({"action": "click", "x": 100, "y": 100})},
+                    }],
+                    finish_reason="tool_calls",
+                ),
+                _make_response("3", "v-swift", "Đã lưu kết quả thành công trên màn hình GUI."),
+            ],
+            task=gui_task,
+            budget=120,
+        )
+        self.assertEqual(status_gui, "completed")
+        gui_tool_names = {t["function"]["name"] for t in self.client.calls[0]["tools"]}
+        self.assertIn("gui_desktop", gui_tool_names)
+        self.assertEqual(len(self.client.calls), 3)
+
+    async def test_gui_with_output_warns_once_on_unchanged_screen_and_tool_timeout(self):
+        import asyncio
+        from unittest.mock import patch
+
+        # 1. GUI + /app/output/answer.json task where GUI click reports UNCHANGED_SCREEN -> warns once
+        gui_out_task = (
+            "Duyệt phiếu trên http://gui.local:8000 (token /app/.gui_token) rồi ghi /app/output/answer.json."
+        )
+        fake_gui_calls = [
+            _make_response(
+                "1",
+                "v-swift",
+                content=None,
+                tool_calls=[{
+                    "id": "tc_1",
+                    "type": "function",
+                    "function": {"name": "gui_desktop", "arguments": json.dumps({"action": "click", "x": 100, "y": 100})},
+                }],
+                finish_reason="tool_calls",
+            ),
+            _make_response("2", "v-swift", "Đã ghi /app/output/answer.json."),
+            _make_response("3", "v-swift", "Đã xác nhận thao tác trên GUI và ghi xong."),
+        ]
+        with patch("team_harness.agent.ValidateOutputTool.execute", return_value='{"ok":true}'), \
+             patch("team_harness.tools.gui.DesktopGUITool.execute", return_value="GUI [http] action=click thành công.\nCẢNH BÁO [UNCHANGED_SCREEN x1]: Màn hình KHÔNG THAY ĐỔI"):
+            status = await self._simulate(fake_gui_calls, task=gui_out_task, budget=120)
+            self.assertEqual(status, "completed")
+            self.assertEqual(len(self.client.calls), 3)
+            traj = json.loads(self.log_path.read_text(encoding="utf-8"))
+            events = [s["event"] for s in traj["steps"] if s.get("phase") == "event"]
+            self.assertIn("completion_rejected", events)
+
+        # 2. Setup timeout guard never blocks forever
+        class _SlowEnv:
+            async def exec(self, command: str, timeout_sec: int = 60):
+                await asyncio.sleep(0.05)
+                return _FakeExecResult(stdout="ok")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = TeamAgent(logs_dir=Path(tmp))
+            await agent.setup(_SlowEnv())
+
 
 if __name__ == "__main__":
     unittest.main()
